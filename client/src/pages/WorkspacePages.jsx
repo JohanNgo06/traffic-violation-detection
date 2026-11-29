@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   Clapperboard,
   Clock3,
-  Upload,
 } from 'lucide-react'
 
 const pageDetails = {
@@ -15,19 +14,12 @@ const pageDetails = {
     icon: Activity,
     items: ['Tổng quan hoạt động', 'Trạng thái xử lý video', 'Vi phạm gần đây'],
   },
-  upload: {
-    eyebrow: 'Quản lý dữ liệu',
-    title: 'Tải video & Kẻ vạch',
-    description: 'Tải video lên và thiết lập vùng quan tâm trước khi bắt đầu phân tích.',
-    icon: Upload,
-    items: ['Tải video lên hệ thống', 'Cấu hình vạch dừng', 'Thiết lập làn đường'],
-  },
   violations: {
     eyebrow: 'Phân tích sự kiện',
     title: 'Lịch sử vi phạm',
     description: 'Tra cứu các sự kiện được ghi nhận theo video, phương tiện và loại vi phạm.',
     icon: AlertTriangle,
-    items: ['Lọc theo video', 'Lọc theo phương tiện', 'Xem bằng chứng vi phạm'],
+    items: ['Lọc theo video', 'Lọc theo phương tiện', 'RED_LIGHT / WRONG_LANE / WRONG_WAY / SPEEDING'],
   },
   sessions: {
     eyebrow: 'Thư viện video',
@@ -40,10 +32,6 @@ const pageDetails = {
 
 export function DashboardPage() {
   return <WorkspacePage page="dashboard" />
-}
-
-export function UploadPage() {
-  return <WorkspacePage page="upload" />
 }
 
 export function ViolationsPage() {
