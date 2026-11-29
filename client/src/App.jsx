@@ -6,11 +6,9 @@ import LoginPage from './pages/LoginPage.jsx'
 import RegisterPage from './pages/RegisterPage.jsx'
 import UploadPage from './pages/UploadPage.jsx'
 import MonitorPage from './pages/MonitorPage.jsx'
-import {
-  DashboardPage,
-  SessionsPage,
-  ViolationsPage,
-} from './pages/WorkspacePages.jsx'
+import DashboardPage from './pages/DashboardPage.jsx'
+import SessionsPage from './pages/SessionsPage.jsx'
+import ViolationsPage from './pages/ViolationsPage.jsx'
 
 
 function App() {
