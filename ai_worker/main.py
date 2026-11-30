@@ -61,11 +61,24 @@ class StartRequest(BaseModel):
     roiConfig: dict[str, Any]
 
 
+class StartBodyRequest(BaseModel):
+    sessionId: str
+    videoPath: str
+    roiConfig: dict[str, Any]
+
+
+class StopBodyRequest(BaseModel):
+    sessionId: str
+
+
 def resolve_video_path(video_path: str) -> Path:
-    """Chuan hoa duong dan Windows/Linux va chi cho doc uploads/videos."""
-    relative = video_path.replace('\\', '/').lstrip('/')
+    raw = Path(video_path)
     try:
-        path = (ROOT / relative).resolve()
+        if raw.is_absolute():
+            path = raw.resolve()
+        else:
+            relative = video_path.replace('\\', '/').lstrip('/')
+            path = (ROOT / relative).resolve()
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(400, 'Invalid video path') from exc
     if not path.is_relative_to(VIDEO_DIR):
@@ -119,6 +132,33 @@ def is_running(session_id: str, state: dict) -> bool:
         return active_sessions.get(session_id) is state and state['is_running']
 
 
+def _init_session(session_id: str, video_path_str: str, roi_config: dict[str, Any]):
+    """Kiem tra video, dung phien cu va tao detector rieng cho phien moi."""
+    video_path = resolve_video_path(video_path_str)
+    with start_lock:
+        stop_session(session_id)
+        try:
+            detector = TrafficDetector(session_id=session_id, roi_config=roi_config)
+        except Exception as exc:
+            logger.exception('Khoi tao detector that bai: %s', session_id)
+            release_memory()
+            raise HTTPException(500, 'Cannot initialize TrafficDetector') from exc
+        with sessions_lock:
+            active_sessions[session_id] = {
+                'video_path': str(video_path),
+                'roi_config': roi_config,
+                'detector': detector,
+                'is_running': True,
+                'streaming': False,
+                'cleaned': False,
+            }
+    return {
+        'message': 'Started',
+        'sessionId': session_id,
+        'streamUrl': f'http://localhost:8000/stream/{session_id}',
+    }
+
+
 @app.get('/health')
 def health():
     """Tra danh sach ID cua cac phien dang hoat dong."""
@@ -129,26 +169,12 @@ def health():
 
 @app.post('/sessions/{session_id}/start')
 def start_session(session_id: str, body: StartRequest):
-    """Kiem tra video, dung phien cu va tao detector rieng cho phien moi."""
-    video_path = resolve_video_path(body.videoPath)
-    with start_lock:
-        stop_session(session_id)
-        try:
-            detector = TrafficDetector(session_id=session_id, roi_config=body.roiConfig)
-        except Exception as exc:
-            logger.exception('Khoi tao detector that bai: %s', session_id)
-            release_memory()
-            raise HTTPException(500, 'Cannot initialize TrafficDetector') from exc
-        with sessions_lock:
-            active_sessions[session_id] = {
-                'video_path': str(video_path),
-                'roi_config': body.roiConfig,
-                'detector': detector,
-                'is_running': True,
-                'streaming': False,
-                'cleaned': False,
-            }
-    return {'message': 'Started', 'sessionId': session_id}
+    return _init_session(session_id, body.videoPath, body.roiConfig)
+
+
+@app.post('/start')
+def start_session_from_backend(body: StartBodyRequest):
+    return _init_session(body.sessionId, body.videoPath, body.roiConfig)
 
 
 def send_violation(session_id: str, violation: dict):
@@ -285,3 +311,11 @@ def stop(session_id: str):
     with start_lock:
         stop_session(session_id)
     return {'message': 'Stopped', 'sessionId': session_id}
+
+
+@app.post('/stop')
+def stop_from_backend(body: StopBodyRequest):
+    """Dung phien khi Backend goi POST /stop kem sessionId trong body."""
+    with start_lock:
+        stop_session(body.sessionId)
+    return {'message': 'Stopped', 'sessionId': body.sessionId}

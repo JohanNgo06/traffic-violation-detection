@@ -3,6 +3,7 @@ venv/
 .venv/
 __pycache__/
 dataset/
+dataset-plate/
 runs/
 *.pt
 !ai_worker/weights/best.pt
