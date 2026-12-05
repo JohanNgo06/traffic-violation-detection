@@ -4,9 +4,11 @@ venv/
 __pycache__/
 dataset/
 dataset-plate/
+dataset-light/
 runs/
+ai_worker/scripts/samples/
 *.pt
-!ai_worker/weights/best.pt
+!ai_worker/weights/*.pt
 *.onnx
 
 # Node.js & React
