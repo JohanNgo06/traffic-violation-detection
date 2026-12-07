@@ -1,45 +1,320 @@
+"""Track vehicles, detect traffic violations, and save images and video."""
+
 import argparse
 import json
+import logging
 import math
 import re
+import unicodedata
 from collections import deque
 from pathlib import Path
+from statistics import median
 from uuid import uuid4
 
 import cv2
 import numpy as np
 from ultralytics import YOLO
 
-if __package__:
-    from .rules import (
-        RED_LIGHT, SPEEDING, VEHICLE_TYPES, WRONG_LANE,
-        RedLightRule, SpeedingRule, WrongLaneRule, normalize_vehicle_type,
+try:
+    from ai_worker.rules import (
+        RED_LIGHT,
+        SPEEDING,
+        VEHICLE_LABELS,
+        VEHICLE_TYPES,
+        VIOLATION_LABELS,
+        WRONG_LANE,
+        RedLightRule,
+        SpeedingRule,
+        WrongLaneRule,
+        normalize_vehicle_type,
     )
-else:
+except ImportError:
     from rules import (
-        RED_LIGHT, SPEEDING, VEHICLE_TYPES, WRONG_LANE,
-        RedLightRule, SpeedingRule, WrongLaneRule, normalize_vehicle_type,
+        RED_LIGHT,
+        SPEEDING,
+        VEHICLE_LABELS,
+        VEHICLE_TYPES,
+        VIOLATION_LABELS,
+        WRONG_LANE,
+        RedLightRule,
+        SpeedingRule,
+        WrongLaneRule,
+        normalize_vehicle_type,
     )
 
 AI_DIR = Path(__file__).resolve().parent
 MODEL_PATH = AI_DIR / "weights" / "best.pt"
+PLATE_MODEL_PATH = AI_DIR / "weights" / "plate_best.pt"
 TEST_VIDEO = AI_DIR.parent / "uploads" / "videos" / "video_test.mp4"
 RUNS_DIR = AI_DIR.parent / "runs"
 EVIDENCE_DIR = AI_DIR.parent / "uploads" / "evidence"
-VEHICLE_LABELS = {"motorbike": "Xe may", "car": "O to", "truck": "Xe tai", "bus": "Xe buyt"}
+LOGGER = logging.getLogger(__name__)
+
+UNKNOWN_PLATE = "UNKNOWN"
+PLATE_OCR_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+PLATE_OCR_MIN_CONFIDENCE = 0.45
+PLATE_WITH_SEPARATOR = re.compile(
+    r"(?P<prefix>[0-9]{2}[ -]*[A-Z]{1,2}[0-9]?)[ -]+"
+    r"(?P<serial>[0-9]{3}\.?[0-9]{2}|[0-9]{4})"
+)
+PLATE_WITHOUT_SEPARATOR = re.compile(
+    r"(?P<prefix>[0-9]{2}[A-Z]{1,2}[0-9]??)(?P<serial>[0-9]{4,5})"
+)
+
+# Approximate heights in meters. For two-wheelers the box includes the rider.
+VEHICLE_HEIGHTS = {
+    "Xe may": 1.5,
+    "O to": 1.55,
+    "Xe tai": 3.0,
+    "Xe buyt": 3.2,
+    "Xe dap": 1.6,
+}
 
 
 def video_fps(fps):
     return fps if fps and math.isfinite(fps) and fps > 0 else 30.0
 
 
+# Speed estimation
+
+class SpeedEstimator:
+    """Estimate speed by projecting tracked positions onto the road plane."""
+
+    def __init__(self, calibration):
+        image_points = np.asarray(calibration["imagePoints"], dtype=np.float32)
+        width = float(calibration["widthMeters"])
+        length = float(calibration["lengthMeters"])
+        if image_points.shape != (4, 2) or not np.isfinite(image_points).all():
+            raise ValueError("Hieu chinh toc do can dung 4 diem anh hop le.")
+        if not cv2.isContourConvex(image_points):
+            raise ValueError("Bon diem do toc do phai tao thanh tu giac loi.")
+        if not all(math.isfinite(value) and value > 0 for value in (width, length)):
+            raise ValueError("Chieu rong va chieu dai do toc do phai lon hon 0.")
+
+        road_points = np.array([(0, 0), (width, 0), (width, length), (0, length)], dtype=np.float32)
+        transform = cv2.getPerspectiveTransform(image_points, road_points)
+        center = image_points.mean(axis=0, dtype=np.float64)
+        center_scale = float(transform[2] @ (*center, 1.0))
+        if (not np.isfinite(transform).all() or np.linalg.det(transform) == 0
+                or not math.isfinite(center_scale) or abs(center_scale) < 1e-12):
+            raise ValueError("Khong the quy doi toa do tu bon diem hieu chinh.")
+        self.image_to_road = transform / center_scale
+        self.history = {}
+
+    def prune_missing_tracks(self, visible_ids):
+        for track_id in self.history.keys() - visible_ids:
+            self.history.pop(track_id, None)
+
+    def observe(self, track_id, bbox, frame_idx, fps, frame_height):
+        x1, _, x2, y2 = bbox
+        road_x, road_y, scale = self.image_to_road @ ((x1 + x2) * 0.5, y2, 1.0)
+        if y2 >= frame_height - 1 or scale <= 1e-6:
+            self.history.pop(track_id, None)
+            return None
+
+        point = (road_x / scale, road_y / scale)
+        history = self.history.setdefault(track_id, deque())
+        if history and history[-1][0] != frame_idx - 1:
+            history.clear()
+        history.append((frame_idx, point))
+
+        window = max(1, round(0.5 * fps))
+        while frame_idx - history[0][0] > window:
+            history.popleft()
+        first_frame, first_point = history[0]
+        elapsed_frames = frame_idx - first_frame
+        if elapsed_frames < max(1, math.ceil(0.2 * fps)):
+            return None
+        return math.dist(first_point, point) * fps / elapsed_frames * 3.6
+
+
+class AutoSpeedEstimator:
+    """Estimate speed using vehicle height and recent image motion."""
+
+    def __init__(self, fps):
+        self.fps = fps
+        self.minimum_frames = max(1, math.ceil(0.2 * fps))
+        self.window_frames = max(self.minimum_frames, round(0.5 * fps))
+        self.histories = {}
+
+    def observe(self, track_id, name, bbox, frame_idx, frame_height):
+        x1, y1, x2, y2 = bbox
+        pixel_height = y2 - y1
+        if pixel_height <= 0 or y1 <= 0 or y2 >= frame_height - 1:
+            self.histories.pop(track_id, None)
+            return None
+
+        history = self.histories.get(track_id)
+        if not history or history[-1][0] != frame_idx - 1:
+            history = deque(maxlen=self.window_frames + 1)
+            self.histories[track_id] = history
+        meters_per_pixel = VEHICLE_HEIGHTS[name] / pixel_height
+        history.append((frame_idx, (x1 + x2) * 0.5, y2, meters_per_pixel))
+
+        first_frame = history[0][0]
+        if frame_idx - first_frame < self.minimum_frames:
+            return None
+
+        middle_frame = (first_frame + frame_idx) * 0.5
+        time_variance = x_motion = y_motion = 0.0
+        for sample_frame, x, y, _ in history:
+            time_offset = sample_frame - middle_frame
+            time_variance += time_offset * time_offset
+            x_motion += time_offset * x
+            y_motion += time_offset * y
+        pixels_per_second = math.hypot(x_motion, y_motion) * self.fps / time_variance
+        local_scale = median(sample[3] for sample in history)
+        return pixels_per_second * local_scale * 3.6
+
+    def prune(self, visible_ids):
+        for track_id in self.histories.keys() - visible_ids:
+            self.histories.pop(track_id, None)
+
+
+# License plate evidence
+
+def normalize_plate_number(text):
+    """Chuan hoa chuoi bien so Viet Nam (VD: '29E38797' -> '29E-387.97')."""
+    if not text:
+        return UNKNOWN_PLATE
+    # FastPlateOCR thuong dem ky tu '_' vao cac o trong, can loai bo truoc
+    cleaned = str(text).replace("_", "").strip()
+    normalized = unicodedata.normalize("NFKC", cleaned).upper()
+    normalized = " ".join(normalized.replace("–", "-").replace("—", "-").split())
+
+    match = PLATE_WITH_SEPARATOR.fullmatch(normalized)
+    if match is None:
+        compact = re.sub(r"[ .-]", "", normalized)
+        match = PLATE_WITHOUT_SEPARATOR.fullmatch(compact)
+    if match is None:
+        return UNKNOWN_PLATE
+
+    prefix = re.sub(r"[ -]", "", match["prefix"])
+    serial = match["serial"].replace(".", "")
+    if len(serial) == 5:
+        serial = f"{serial[:3]}.{serial[3:]}"
+    return f"{prefix}-{serial}"
+
+
+class PlateRecognizer:
+    def __init__(self, model_path, device, ocr_model_name="cct-xs-v1-global-model"):
+        self.model_path = Path(model_path)
+        self.device = device
+        self.ocr_model_name = ocr_model_name
+        self.model = None
+        self.reader = None
+        self.model_unavailable = False
+        self.reader_unavailable = False
+        self._clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4, 4))
+
+    def crop(self, vehicle_crop, vehicle_box):
+        """Chay plate_best.pt tren anh cat xe (_crop) de lay vung bien so."""
+        if self.model_unavailable:
+            return None
+        try:
+            if self.model is None:
+                if not self.model_path.is_file():
+                    raise FileNotFoundError(self.model_path)
+                self.model = YOLO(str(self.model_path))
+            boxes = self.model.predict(
+                vehicle_crop, device=self.device, conf=0.20, verbose=False
+            )[0].boxes
+        except (ImportError, OSError, RuntimeError, ValueError, cv2.error) as error:
+            self.model_unavailable = self.model is None
+            LOGGER.warning("Khong the cat bien so bang plate_best.pt: %s", error)
+            return None
+        if boxes is None:
+            return None
+
+        vehicle_x1, vehicle_y1, vehicle_x2, vehicle_y2 = vehicle_box
+        height, width = vehicle_crop.shape[:2]
+        detections = zip(boxes.conf.cpu().tolist(), boxes.xyxy.cpu().tolist())
+        for _, (x1, y1, x2, y2) in sorted(detections, key=lambda item: item[0], reverse=True):
+            center_x, center_y = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+            if not (vehicle_x1 <= center_x <= vehicle_x2 and vehicle_y1 <= center_y <= vehicle_y2):
+                continue
+            # Noi rong 4% vien crop de tranh cat mat ky tu sat mep
+            pad_x = (x2 - x1) * 0.04
+            pad_y = (y2 - y1) * 0.04
+            left = max(0, math.floor(x1 - pad_x))
+            top = max(0, math.floor(y1 - pad_y))
+            right = min(width, math.ceil(x2 + pad_x))
+            bottom = min(height, math.ceil(y2 + pad_y))
+            if left < right and top < bottom:
+                return vehicle_crop[top:bottom, left:right].copy()
+        return None
+
+    def _enhance_glare_plate(self, plate_crop):
+        """Tien xu ly giam choi sang va tang tuong phan cho FastPlateOCR."""
+        lab = cv2.cvtColor(plate_crop, cv2.COLOR_BGR2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        l_chan = self._clahe.apply(l_chan)
+        enhanced = cv2.cvtColor(cv2.merge((l_chan, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
+        gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
+
+        # Ha gamma neu bien so bi choi sang qua muc
+        mean_val = float(np.mean(gray))
+        if mean_val > 155:
+            gamma = 1.6 if mean_val <= 195 else 2.1
+            table = np.array(
+                [((i / 255.0) ** gamma) * 255 for i in range(256)], dtype=np.uint8
+            )
+            gray = cv2.LUT(gray, table)
+
+        # Khu nhieu nhe va lam sac net vien ky tu
+        denoised = cv2.bilateralFilter(gray, d=5, sigmaColor=40, sigmaSpace=40)
+        blurred = cv2.GaussianBlur(denoised, (0, 0), 1.2)
+        sharpened = cv2.addWeighted(denoised, 1.4, blurred, -0.4, 0)
+        return sharpened
+
+    @staticmethod
+    def _extract_plate_text(prediction):
+        """Lay chuoi bien so tu PlatePrediction, chuoi hoac cap ket qua cu."""
+        if hasattr(prediction, "plate"):
+            return str(prediction.plate)
+        if isinstance(prediction, (tuple, list)) and prediction:
+            return str(prediction[0])
+        return str(prediction)
+
+    def read(self, plate_crop):
+        """Doc ky tu bien so bang FastPlateOCR va chuan hoa theo Regex VN."""
+        if self.reader_unavailable or plate_crop is None or plate_crop.size == 0:
+            return UNKNOWN_PLATE
+        try:
+            if self.reader is None:
+                from fast_plate_ocr import LicensePlateRecognizer
+                self.reader = LicensePlateRecognizer(self.ocr_model_name)
+
+            # FastPlateOCR yeu cau mang anh dung che do mau cua model.
+            use_rgb = self.reader.config.image_color_mode == "rgb"
+            enhanced = self._enhance_glare_plate(plate_crop)
+            if use_rgb:
+                enhanced = cv2.cvtColor(enhanced, cv2.COLOR_GRAY2RGB)
+            for prediction in self.reader.run(enhanced):
+                plate_number = normalize_plate_number(self._extract_plate_text(prediction))
+                if plate_number != UNKNOWN_PLATE:
+                    return plate_number
+
+            # Thu lai tren anh goc neu anh da xu ly khong cho bien hop le.
+            color_code = cv2.COLOR_BGR2RGB if use_rgb else cv2.COLOR_BGR2GRAY
+            original = cv2.cvtColor(plate_crop, color_code)
+            for prediction in self.reader.run(original):
+                plate_number = normalize_plate_number(self._extract_plate_text(prediction))
+                if plate_number != UNKNOWN_PLATE:
+                    return plate_number
+
+            return UNKNOWN_PLATE
+        except (ImportError, OSError, RuntimeError, ValueError, cv2.error) as error:
+            self.reader_unavailable = self.reader is None
+            LOGGER.warning("Khong the doc bien so bang FastPlateOCR: %s", error)
+            return UNKNOWN_PLATE
+# Frame drawing and tracking
+
 def draw_id(frame, label, x1, y1):
     height, width = frame.shape[:2]
     font = cv2.FONT_HERSHEY_SIMPLEX
     font_scale = 0.55
-    (text_width, text_height), baseline = cv2.getTextSize(
-        label, font, font_scale, 1
-    )
+    (text_width, text_height), baseline = cv2.getTextSize(label, font, font_scale, 1)
     x = max(0, min(x1 + 3, width - text_width - 3))
     y = min(max(y1 + text_height + 4, text_height + 2), height - baseline - 2)
     cv2.putText(frame, label, (x, y), font, font_scale, (0, 0, 0), 3, cv2.LINE_AA)
@@ -52,13 +327,9 @@ def draw_sample_text(frame, text, position, scale, color):
     cv2.putText(frame, text, position, font, scale, color, 2)
 
 
-def draw_lanes(frame, lanes, label_positions=None):
-    canvas = frame.copy()
-    if not lanes:
-        return canvas
-
-    fill = frame.copy()
-    contours = []
+def prepare_lane_overlays(lanes):
+    """Precompute int32 contours and colors once instead of every frame."""
+    overlays = []
     for name, polygon, allowed in lanes:
         color = (0, 215, 255)
         if allowed == {"car", "truck"}:
@@ -66,22 +337,23 @@ def draw_lanes(frame, lanes, label_positions=None):
         elif allowed == {"motorbike", "bus"}:
             color = (80, 230, 70)
         contour = np.rint(polygon).astype(np.int32)
-        if label_positions is None:
-            cv2.fillPoly(fill, [contour], color)
-        else:
-            cv2.fillConvexPoly(fill, contour, color)
-            cv2.polylines(canvas, [contour], True, color, 2, cv2.LINE_AA)
-        contours.append((name, contour, color))
+        center = tuple(np.rint(contour.mean(axis=0)).astype(int))
+        overlays.append((name, contour, color, center))
+    return overlays
 
-    cv2.addWeighted(fill, 0.16, canvas, 0.84, 0, dst=canvas)
-    for name, contour, color in contours:
+
+def draw_lanes(frame, lane_overlays, label_positions=None):
+    canvas = frame.copy()
+    if not lane_overlays:
+        return canvas
+
+    scale = max(0.42, min(1.1, frame.shape[1] / 1450))
+    for name, contour, color, center in lane_overlays:
+        cv2.polylines(canvas, [contour], True, color, 2, cv2.LINE_AA)
         if label_positions is None:
-            cv2.polylines(canvas, [contour], True, color, 2, cv2.LINE_AA)
-            x, y = np.rint(contour.mean(axis=0)).astype(int)
-            draw_id(canvas, name, int(x), int(y))
+            draw_id(canvas, name, int(center[0]), int(center[1]))
         else:
             x, y = label_positions[name]
-            scale = max(0.42, min(1.1, frame.shape[1] / 1450))
             draw_sample_text(canvas, name, (round(x), round(y)), scale, color)
     return canvas
 
@@ -91,17 +363,20 @@ def vehicle_label(track_id, vehicle_type, lane_name):
     return f"{name} | ID {track_id} | {lane_name or 'Lan -'}"
 
 
-def draw_vehicle_tag(frame, label, bbox, occupied, text_color=(255, 255, 255), *, background=False):
+def draw_vehicle_tag(frame, label, bbox, occupied, text_color=(255, 255, 255), *,
+                     background=False, font_scale=None):
     x1, y1, _, y2 = bbox
     height, width = frame.shape[:2]
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = max(0.50, min(0.95, width / 1680))
+    scale = font_scale if font_scale is not None else max(0.50, min(0.95, width / 1680))
+    thickness = max(2, round(scale * 2))
     padding_x, padding_y = 6, 4
-    (text_width, text_height), baseline = cv2.getTextSize(label, font, scale, 2)
+    (text_width, text_height), baseline = cv2.getTextSize(label, font, scale, thickness)
     available_width = max(1, width - 2 * padding_x)
     if text_width > available_width:
         scale *= max(1, available_width - 2) / text_width
-        (text_width, text_height), baseline = cv2.getTextSize(label, font, scale, 2)
+        thickness = max(2, round(scale * 2))
+        (text_width, text_height), baseline = cv2.getTextSize(label, font, scale, thickness)
     tag_width = text_width + 2 * padding_x
     tag_height = text_height + baseline + 2 * padding_y
     x = max(0, min(x1, width - tag_width))
@@ -120,62 +395,9 @@ def draw_vehicle_tag(frame, label, bbox, occupied, text_color=(255, 255, 255), *
     occupied.append((x, top, right, bottom))
     origin = (x + padding_x, top + padding_y + text_height)
     if background:
-        cv2.rectangle(frame, (x, top), (right - 1, bottom - 1), (15, 15, 15), cv2.FILLED)
-    cv2.putText(frame, label, origin, font, scale, text_color, 2, cv2.LINE_AA)
-
-
-class SpeedEstimator:
-    def __init__(self, calibration):
-        image_points = np.asarray(calibration["imagePoints"], dtype=np.float32)
-        width = float(calibration["widthMeters"])
-        length = float(calibration["lengthMeters"])
-        if image_points.shape != (4, 2) or not np.isfinite(image_points).all():
-            raise ValueError("Hieu chinh toc do can dung 4 diem anh hop le.")
-        if not cv2.isContourConvex(image_points):
-            raise ValueError("Bon diem do toc do phai tao thanh tu giac loi.")
-        if not all(math.isfinite(value) and value > 0 for value in (width, length)):
-            raise ValueError("Chieu rong va chieu dai do toc do phai lon hon 0.")
-
-        # Same corner order in both views: far left, far right, near right, near left.
-        road_points = np.array([(0, 0), (width, 0), (width, length), (0, length)],
-                               dtype=np.float32)
-        transform = cv2.getPerspectiveTransform(image_points, road_points)
-        center = image_points.mean(axis=0, dtype=np.float64)
-        center_scale = float(transform[2] @ (*center, 1.0))
-        if (not np.isfinite(transform).all() or np.linalg.det(transform) == 0
-                or not math.isfinite(center_scale) or abs(center_scale) < 1e-12):
-            raise ValueError("Khong the quy doi toa do tu bon diem hieu chinh.")
-        # Keep the projection scale positive on the visible side of the horizon.
-        self.image_to_road = transform / center_scale
-        self.history = {}
-
-    def prune_missing_tracks(self, visible_ids):
-        for track_id in self.history.keys() - visible_ids:
-            del self.history[track_id]
-
-    def observe(self, track_id, bbox, frame_idx, fps, frame_height):
-        x1, _, x2, y2 = bbox
-        road_x, road_y, scale = self.image_to_road @ ((x1 + x2) / 2, y2, 1.0)
-        # Discard samples with a clipped ground contact or an invalid projection.
-        if y2 >= frame_height - 1 or scale <= 1e-6:
-            self.history.pop(track_id, None)
-            return None
-
-        point = (road_x / scale, road_y / scale)
-        history = self.history.setdefault(track_id, deque())
-        if history and history[-1][0] != frame_idx - 1:
-            history.clear()
-        history.append((frame_idx, point))
-
-        # Show the first estimate after 0.2 seconds, then grow the moving window.
-        window = max(1, round(0.5 * fps))
-        while frame_idx - history[0][0] > window:
-            history.popleft()
-        first_frame, first_point = history[0]
-        elapsed_frames = frame_idx - first_frame
-        if elapsed_frames < max(1, math.ceil(0.2 * fps)):
-            return None
-        return math.dist(first_point, point) * fps / elapsed_frames * 3.6
+        fill = (15, 15, 15) if background is True else background
+        cv2.rectangle(frame, (x, top), (right - 1, bottom - 1), fill, cv2.FILLED)
+    cv2.putText(frame, label, origin, font, scale, text_color, thickness, cv2.LINE_AA)
 
 
 class TrafficDetector:
@@ -185,20 +407,23 @@ class TrafficDetector:
             raise ValueError("session_id chi gom chu, so, dau gach ngang hoac gach duoi.")
         self.session_id = session_id
         self.device = device
+        self.plates = PlateRecognizer(PLATE_MODEL_PATH, device)
         self.rule = WrongLaneRule(roi_config)
+        self.lane_overlays = prepare_lane_overlays(self.rule.lanes)
+
         self.red_light = None
         if "redLight" in roi_config:
             self.red_light = RedLightRule(roi_config["stopLine"], roi_config["redLight"])
+
         calibration = roi_config.get("speedCalibration")
-        self.speed = None
-        if auto_speed is None and calibration is not None:
-            self.speed = SpeedEstimator(calibration)
+        self.speed = SpeedEstimator(calibration) if (auto_speed is None and calibration is not None) else None
         self.auto_speed = auto_speed
         self.speeding = None
         if speed_limit_kmh is not None:
             if self.auto_speed is None and self.speed is None:
                 raise ValueError("Can bo uoc tinh toc do de kiem tra vuot toc do.")
             self.speeding = SpeedingRule(speed_limit_kmh)
+
         self.label_positions = None
         if self.rule.sample_style is not None:
             self.label_positions = {
@@ -207,62 +432,78 @@ class TrafficDetector:
             }
         self.model = YOLO(str(model_path))
 
+    def _draw_red_light_overlay(self, canvas, occupied, frame_width):
+        red_light = self.red_light
+        state_colors = {
+            "red": (0, 0, 255),
+            "yellow": (0, 215, 255),
+            "green": (65, 200, 85),
+            "unknown": (170, 170, 170),
+        }
+        color = state_colors[red_light.state]
+        points = np.rint(red_light.points).astype(np.int32)
+        thickness = max(3, round(frame_width / 340))
+        cv2.polylines(canvas, [points], False, (20, 20, 20), thickness + 4, cv2.LINE_AA)
+        cv2.polylines(canvas, [points], False, (0, 0, 255), thickness, cv2.LINE_AA)
+        for (start_x, start_y), (end_x, end_y) in zip(points, points[1:]):
+            occupied.append((
+                min(start_x, end_x), min(start_y, end_y) - thickness,
+                max(start_x, end_x) + 1, max(start_y, end_y) + thickness + 1,
+            ))
+        for name, (x1, y1, x2, y2) in red_light.lamps.items():
+            border = color if red_light.cycle is None and name == red_light.state else (120, 120, 120)
+            cv2.rectangle(canvas, (x1, y1), (x2 - 1, y2 - 1), border, 1)
+
+        status = {"red": "DO", "yellow": "VANG", "green": "XANH", "unknown": "CHUA RO"}
+        label = f"DEN: {status[red_light.state]}"
+        if red_light.cycle is not None:
+            label += " | MO PHONG"
+        draw_vehicle_tag(canvas, label, (8, 2, 8, 2), occupied, color, background=True)
+
+    def _prune_tracks(self, visible_ids):
+        self.rule.prune_missing_tracks(visible_ids)
+        if self.red_light is not None:
+            self.red_light.prune_missing_tracks(visible_ids)
+        if self.speed is not None:
+            self.speed.prune_missing_tracks(visible_ids)
+        if self.auto_speed is not None:
+            self.auto_speed.prune(visible_ids)
+        if self.speeding is not None:
+            self.speeding.prune_missing_tracks(visible_ids)
+
     def process_frame(self, frame, frame_idx, fps):
         fps = video_fps(fps)
         result = self.model.track(
             frame, persist=True, tracker="bytetrack.yaml", device=self.device,
             save=False, show=False, verbose=False,
         )[0]
-        canvas = draw_lanes(frame, self.rule.lanes, self.label_positions)
+
+        canvas = draw_lanes(frame, self.lane_overlays, self.label_positions)
         occupied = []
-        red_light = self.red_light
-        speeding = self.speeding
-        if red_light is not None:
-            red_light.update_signal(frame, frame_idx, fps)
-            state_colors = {"red": (0, 0, 255), "yellow": (0, 215, 255),
-                            "green": (65, 200, 85), "unknown": (170, 170, 170)}
-            color = state_colors[red_light.state]
-            points = np.rint(red_light.points).astype(np.int32)
-            thickness = max(3, round(frame.shape[1] / 340))
-            cv2.polylines(canvas, [points], False, (20, 20, 20), thickness + 4, cv2.LINE_AA)
-            cv2.polylines(canvas, [points], False, (0, 0, 255), thickness, cv2.LINE_AA)
-            for (start_x, start_y), (end_x, end_y) in zip(points, points[1:]):
-                occupied.append(
-                    (min(start_x, end_x), min(start_y, end_y) - thickness,
-                     max(start_x, end_x) + 1, max(start_y, end_y) + thickness + 1)
-                )
-            for name, (x1, y1, x2, y2) in red_light.lamps.items():
-                border = color if red_light.cycle is None and name == red_light.state else (120, 120, 120)
-                cv2.rectangle(canvas, (x1, y1), (x2 - 1, y2 - 1), border, 1)
-            status = {"red": "DO", "yellow": "VANG", "green": "XANH",
-                      "unknown": "CHUA RO"}
-            label = f"DEN: {status[red_light.state]}"
-            if red_light.cycle is not None:
-                label += " | MO PHONG"
-            draw_vehicle_tag(canvas, label, (8, 2, 8, 2),
-                             occupied, color, background=True)
+        if self.red_light is not None:
+            self.red_light.update_signal(frame, frame_idx, fps)
+            self._draw_red_light_overlay(canvas, occupied, frame.shape[1])
+
         annotated = canvas.copy()
         violations = []
         boxes = result.boxes
-        track_ids, coordinates, class_ids = [], [], []
         if boxes is not None and boxes.id is not None:
             track_ids = boxes.id.int().cpu().tolist()
             coordinates = boxes.xyxy.cpu().tolist()
             class_ids = boxes.cls.int().cpu().tolist()
-        visible_ids = set(track_ids)
-        self.rule.prune_missing_tracks(visible_ids)
-        if red_light is not None:
-            red_light.prune_missing_tracks(visible_ids)
-        if self.speed is not None:
-            self.speed.prune_missing_tracks(visible_ids)
-        if self.auto_speed is not None:
-            self.auto_speed.prune(visible_ids)
-        if speeding is not None:
-            speeding.prune_missing_tracks(visible_ids)
+        else:
+            track_ids, coordinates, class_ids = [], [], []
+
+        self._prune_tracks(set(track_ids))
         tags = []
 
         for track_id, bbox, class_id in zip(track_ids, coordinates, class_ids):
             vehicle_type = normalize_vehicle_type(result.names[class_id])
+            if vehicle_type is None and (
+                self.label_positions is not None or self.red_light is not None or self.auto_speed is not None
+            ):
+                continue
+
             pixel_bbox = tuple(round(value) for value in bbox)
             lane_name, wrong, active = self.rule.observe_frame(
                 track_id, bbox, vehicle_type, frame_idx, fps, frame.shape
@@ -275,30 +516,28 @@ class TrafficDetector:
                     self.rule.mark_violation(track_id)
                     violations.append(violation)
 
-            if red_light is not None and vehicle_type is not None:
-                crossing = red_light.observe(track_id, bbox, frame_idx, fps)
+            if self.red_light is not None and vehicle_type is not None:
+                crossing = self.red_light.observe(track_id, bbox, frame_idx, fps)
                 if crossing is not None:
                     violation = self._save_evidence(
                         frame, canvas, pixel_bbox, track_id, vehicle_type, crossing, RED_LIGHT,
                     )
                     if violation is not None:
-                        red_light.mark_violation(track_id)
+                        self.red_light.mark_violation(track_id)
                         violations.append(violation)
 
             x1, y1, x2, y2 = pixel_bbox
             label = vehicle_label(track_id, vehicle_type, lane_name)
-            if vehicle_type is None and (
-                self.label_positions is not None or red_light is not None or self.auto_speed is not None
-            ):
-                continue
             if self.label_positions is not None:
-                red = active
+                is_violating = active
                 color = (190, 190, 190) if lane_name is None or wrong else (65, 200, 85)
             else:
-                red = self.rule.has_violation(track_id)
+                is_violating = self.rule.has_violation(track_id)
                 color = (0, 255, 0)
-                if not self.rule.lanes and (red_light is not None or self.auto_speed is not None):
-                    label = f"{VEHICLE_LABELS[vehicle_type]} | ID {track_id}"
+                if not self.rule.lanes and (self.red_light is not None or self.auto_speed is not None):
+                    v_name = VEHICLE_LABELS.get(vehicle_type, "Khong ro loai")
+                    label = f"{v_name} | ID {track_id}"
+
             kmh = None
             if vehicle_type is not None and (self.auto_speed is not None or self.speed is not None):
                 if self.auto_speed is not None:
@@ -311,21 +550,22 @@ class TrafficDetector:
                     prefix = ""
                 speed_text = "--"
                 if kmh is not None and math.isfinite(kmh):
-                    decimals = 1 if speeding is not None else 0
+                    decimals = 1 if self.speeding is not None else 0
                     speed_text = f"{prefix}{kmh:.{decimals}f}"
                 label += f" | {speed_text} km/h"
-            if red:
-                label += " | SAI LAN"
-            if red_light is not None and track_id in red_light.violated_ids:
-                red = True
-                label += " | VUOT DEN DO"
-            if speeding is not None and speeding.observe(track_id, kmh, frame_idx, fps):
-                red = True
-                label += " | VUOT TOC DO"
-                if track_id not in speeding.violated_ids:
+
+            if is_violating:
+                label += f" | {VIOLATION_LABELS[WRONG_LANE]}"
+            if self.red_light is not None and track_id in self.red_light.violated_ids:
+                is_violating = True
+                label += f" | {VIOLATION_LABELS[RED_LIGHT]}"
+            if self.speeding is not None and self.speeding.observe(track_id, kmh, frame_idx, fps):
+                is_violating = True
+                label += f" | {VIOLATION_LABELS[SPEEDING]}"
+                if track_id not in self.speeding.violated_ids:
                     details = {
                         "speedKmh": kmh,
-                        "speedLimitKmh": speeding.limit_kmh,
+                        "speedLimitKmh": self.speeding.limit_kmh,
                         "speedSource": "automatic" if self.auto_speed is not None else "calibrated",
                     }
                     violation = self._save_evidence(
@@ -333,12 +573,13 @@ class TrafficDetector:
                         SPEEDING, speed_details=details,
                     )
                     if violation is not None:
-                        speeding.mark_violation(track_id)
+                        self.speeding.mark_violation(track_id)
                         violations.append(violation)
-            if red:
+
+            if is_violating:
                 color = (0, 0, 255)
-            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 3 if red else 2)
-            tags.append((red, pixel_bbox, label, color))
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 3 if is_violating else 2)
+            tags.append((is_violating, pixel_bbox, label, color))
 
         for _, bbox, label, text_color in sorted(tags, key=lambda tag: not tag[0]):
             draw_vehicle_tag(annotated, label, bbox, occupied, text_color)
@@ -348,25 +589,62 @@ class TrafficDetector:
                        violation_type=WRONG_LANE, *, speed_details=None):
         x1, y1, x2, y2 = bbox
         height, width = original.shape[:2]
-        crop = original[
-            max(0, min(height, y1 - 20)):max(0, min(height, y2 + 20)),
-            max(0, min(width, x1 - 20)):max(0, min(width, x2 + 20)),
-        ]
-        if not crop.size:
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width - 1, x2), min(height - 1, y2)
+        if x1 >= x2 or y1 >= y2:
             return None
 
+        visible_box = (x1, y1, x2, y2)
+        red = (0, 0, 255)
+        text_red = (0, 0, 185)
+        label_background = (248, 248, 248)
+        vehicle_name = VEHICLE_LABELS.get(vehicle_type, "Khong ro loai")
+        violation_name = VIOLATION_LABELS.get(violation_type, violation_type)
+        label = f"{vehicle_name} | ID {track_id} | {violation_name}"
+
         full = canvas.copy()
-        cv2.rectangle(full, (x1, y1), (x2, y2), (0, 0, 255), 3)
-        label = f"VIOLATION: {violation_type} (ID:{track_id})"
-        if speed_details is not None:
-            prefix = "~" if speed_details["speedSource"] == "automatic" else ""
-            label += f" | {prefix}{speed_details['speedKmh']:.1f} > {speed_details['speedLimitKmh']:g} km/h"
-        draw_id(full, label, x1, y1)
+        cv2.rectangle(full, (x1, y1), (x2, y2), red, 3)
+        draw_vehicle_tag(
+            full, label, visible_box, [visible_box], text_red,
+            background=label_background, font_scale=max(0.85, width / 850),
+        )
+
+        left, top = max(0, x1 - 20), max(0, y1 - 20)
+        right, bottom = min(width, x2 + 21), min(height, y2 + 21)
+        crop = original[top:bottom, left:right]
+        plate = self.plates.crop(crop, (x1 - left, y1 - top, x2 - left, y2 - top))
+
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        scale = max(0.9, max(crop.shape[:2]) / 320)
+        thickness = max(2, round(scale * 2))
+        padding = max(8, round(scale * 6))
+        (text_width, text_height), baseline = cv2.getTextSize(label, font, scale, thickness)
+        header_height = text_height + baseline + 2 * padding
+        extra_width = max(4, text_width + 2 * padding - crop.shape[1])
+        left_pad = extra_width // 2
+        crop = cv2.copyMakeBorder(
+            crop, header_height, 2, left_pad, extra_width - left_pad,
+            cv2.BORDER_CONSTANT, value=label_background,
+        )
+        crop_x, crop_y = left_pad - left, header_height - top
+        cv2.rectangle(crop, (x1 + crop_x, y1 + crop_y), (x2 + crop_x, y2 + crop_y), red, 3)
+        text_x = (crop.shape[1] - text_width) // 2
+        cv2.putText(
+            crop, label, (text_x, text_height + padding), font, scale, text_red, thickness, cv2.LINE_AA,
+        )
+
         prefix = f"{self.session_id}_{track_id}_{violation_type}"
         full_name = f"{prefix}_full.jpg"
         crop_name = f"{prefix}_crop.jpg"
+        images = [(full_name, full), (crop_name, crop)]
+        plate_image_url = None
+        if plate is not None:
+            plate_name = f"{self.session_id}_{track_id}_plate.jpg"
+            images.append((plate_name, plate))
+            plate_image_url = f"/uploads/evidence/{plate_name}"
+
         EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
-        for name, image in ((full_name, full), (crop_name, crop)):
+        for name, image in images:
             success, jpeg = cv2.imencode(".jpg", image)
             if not success:
                 raise OSError(f"Khong ma hoa duoc anh: {name}")
@@ -380,14 +658,36 @@ class TrafficDetector:
             "timestampInVideo": round(t_sec, 2),
             "fullImageUrl": f"/uploads/evidence/{full_name}",
             "cropImageUrl": f"/uploads/evidence/{crop_name}",
+            "plateNumber": self.plates.read(plate) if plate is not None else UNKNOWN_PLATE,
+            "plateImageUrl": plate_image_url,
         }
         if speed_details is not None:
             event.update(speed_details)
         return event
 
 
-def track_video(video_path, device="cpu", save=False):
+# Video processing and command-line options
+
+def open_video_capture(video_path):
+    capture = cv2.VideoCapture(str(video_path), cv2.CAP_MSMF)
+    if not capture.isOpened():
+        capture.release()
+        capture = cv2.VideoCapture(str(video_path))
+    return capture
+
+
+def track_video(video_path, device="cpu", save=False, *, capture=None):
     model = YOLO(str(MODEL_PATH))
+    if capture is not None:
+        ok, frame = capture.read()
+        while ok:
+            yield model.track(
+                frame, persist=True, tracker="bytetrack.yaml", device=device,
+                save=False, verbose=False,
+            )[0]
+            ok, frame = capture.read()
+        return
+
     yield from model.track(
         source=str(video_path),
         tracker="bytetrack.yaml",
@@ -416,6 +716,7 @@ def draw_track_ids(result):
 def create_writer(output, fps, frame):
     height, width = frame.shape[:2]
     output.parent.mkdir(parents=True, exist_ok=True)
+    # Dung truc tiep mp4v tren Windows de tranh loi thieu DLL openh264
     writer = cv2.VideoWriter(
         str(output), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
     )
@@ -429,20 +730,16 @@ def run_tracking_demo(video_path, device):
     if not video_path.is_file():
         raise FileNotFoundError(f"Khong tim thay video: {video_path}")
 
-    capture = cv2.VideoCapture(str(video_path))
+    capture = open_video_capture(video_path)
+    output = RUNS_DIR / "ai2_tracking_id" / f"{video_path.stem}_id.mp4"
+    writer = None
+    seen_ids = set()
     try:
         if not capture.isOpened():
             raise OSError(f"Khong mo duoc video: {video_path}")
         fps = video_fps(capture.get(cv2.CAP_PROP_FPS))
-    finally:
-        capture.release()
-
-    output = RUNS_DIR / "ai2_tracking_id" / f"{video_path.stem}_id.mp4"
-    writer = None
-    seen_ids = set()
-    print("Dang xu ly video...", flush=True)
-    try:
-        for result in track_video(video_path, device=device):
+        print("Dang xu ly video...", flush=True)
+        for result in track_video(video_path, device=device, capture=capture):
             frame, track_ids = draw_track_ids(result)
             if writer is None:
                 writer = create_writer(output, fps, frame)
@@ -452,6 +749,7 @@ def run_tracking_demo(video_path, device):
                 print("ID xe moi:", sorted(new_ids))
                 seen_ids.update(new_ids)
     finally:
+        capture.release()
         if writer is not None:
             writer.release()
 
@@ -542,7 +840,7 @@ def load_roi_config(path, frame_shape):
 
 
 def calibrate_speed(args):
-    capture = cv2.VideoCapture(str(args.video))
+    capture = open_video_capture(args.video)
     try:
         ok, frame = capture.read()
     finally:
@@ -571,8 +869,9 @@ def calibrate_speed(args):
 
 
 def run_wrong_lane_demo(args):
-    capture = cv2.VideoCapture(str(args.video))
+    capture = open_video_capture(args.video)
     writer = None
+    recorded_violations = []
     try:
         ok, frame = capture.read()
         if not ok:
@@ -588,68 +887,100 @@ def run_wrong_lane_demo(args):
             config = load_roi_config(args.roi, frame.shape)
         else:
             config = {}
+
+        selected_rules = set(getattr(args, "rules", ["all"]))
+        speed_selected = "all" in selected_rules or "speed" in selected_rules
         speed_path = getattr(args, "speed_calibration", None)
-        if speed_path is not None:
+        if speed_selected and speed_path is not None:
             speed_config = load_roi_config(speed_path, frame.shape).get("speedCalibration")
             if speed_config is None:
                 raise ValueError(f"Khong tim thay speedCalibration trong {speed_path}.")
             config["speedCalibration"] = speed_config
-        speed_limit_kmh = getattr(args, "speed_limit", None)
+
+        if "all" not in selected_rules:
+            if "lane" not in selected_rules:
+                config.pop("lanes", None)
+            if "red-light" not in selected_rules:
+                config.pop("redLight", None)
+                config.pop("stopLine", None)
+        if not speed_selected:
+            config.pop("speedCalibration", None)
+
+        speed_limit_kmh = getattr(args, "speed_limit", None) if speed_selected else None
         speeding_enabled = speed_limit_kmh is not None
         auto_speed = None
-        if getattr(args, "auto_speed", False) or (speeding_enabled and "speedCalibration" not in config):
-            if __package__:
-                from .speed_detector import SpeedEstimator as AutoSpeedEstimator
-            else:
-                from speed_detector import SpeedEstimator as AutoSpeedEstimator
-
+        if speed_selected and (
+            getattr(args, "auto_speed", False) or (speeding_enabled and "speedCalibration" not in config)
+        ):
             auto_speed = AutoSpeedEstimator(fps)
+
         lane_enabled = bool(config.get("lanes"))
         red_light_enabled = "redLight" in config
         speed_enabled = auto_speed is not None or "speedCalibration" in config
         if not (lane_enabled or red_light_enabled or speed_enabled):
             raise ValueError("Cau hinh can co lan duong, den giao thong hoac vung do toc do.")
 
-        detector = TrafficDetector(f"demo_{uuid4().hex[:12]}", config, device=args.device,
-                                   auto_speed=auto_speed, speed_limit_kmh=speed_limit_kmh)
+        detector = TrafficDetector(
+            f"demo_{uuid4().hex[:12]}", config, device=args.device,
+            auto_speed=auto_speed, speed_limit_kmh=speed_limit_kmh,
+        )
         mode = "red_light" if red_light_enabled else "wrong_lane"
         if speeding_enabled:
             mode = f"{mode}_speeding" if red_light_enabled or lane_enabled else "speeding"
         elif speed_enabled:
             speed_mode = "speed_auto" if auto_speed is not None else "speed"
             mode = f"{mode}_{speed_mode}" if red_light_enabled or lane_enabled else speed_mode
+
         output = RUNS_DIR / f"ai2_{mode}" / f"{args.video.stem}_{mode}.mp4"
         writer = create_writer(output, fps, frame)
         frame_idx = 0
-        total_violations = 0
-        total_speeding = 0
         while ok and (args.seconds is None or frame_idx / fps < args.seconds):
             annotated, violations = detector.process_frame(frame, frame_idx, fps)
             writer.write(annotated)
+            recorded_violations.extend(violations)
             for violation in violations:
-                message = (f"{violation['violationType']} | ID {violation['trackId']} | "
-                           f"{violation['vehicleType']} | {violation['timestampInVideo']:.2f}s")
+                message = (
+                    f"{violation['violationType']} | ID {violation['trackId']} | "
+                    f"{violation['vehicleType']} | {violation['timestampInVideo']:.2f}s"
+                )
                 if violation["violationType"] == SPEEDING:
-                    total_speeding += 1
                     prefix = "~" if violation["speedSource"] == "automatic" else ""
-                    message += (f" | {prefix}{violation['speedKmh']:.1f} km/h"
-                                f" | Gioi han {violation['speedLimitKmh']:g} km/h")
+                    message += (
+                        f" | {prefix}{violation['speedKmh']:.1f} km/h"
+                        f" | Gioi han {violation['speedLimitKmh']:g} km/h"
+                    )
+                message += f" | Bien so {violation['plateNumber']}"
                 print(message, flush=True)
-            total_violations += len(violations)
             frame_idx += 1
             if frame_idx % 100 == 0:
                 print(f"Da xu ly {frame_idx} khung hinh.", flush=True)
             ok, frame = capture.read()
+    except KeyboardInterrupt:
+        if writer is None:
+            raise
+        print("\nDa dung xu ly video.", flush=True)
     finally:
         capture.release()
         if writer is not None:
             writer.release()
+
+    report_path = output.with_name(f"{output.stem}_violations.json")
+    temp_path = report_path.with_name(f".violations-{uuid4().hex}.tmp")
+    try:
+        text = json.dumps(recorded_violations, ensure_ascii=False, indent=2, allow_nan=False)
+        temp_path.write_text(text + "\n", encoding="utf-8")
+        temp_path.replace(report_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
     if red_light_enabled or lane_enabled:
         summary = "Tong so loi" if red_light_enabled or speeding_enabled else "Tong so loi sai lan"
-        print(f"{summary}: {total_violations}")
+        print(f"{summary}: {len(recorded_violations)}")
     if speeding_enabled:
+        total_speeding = sum(event["violationType"] == SPEEDING for event in recorded_violations)
         print(f"Tong so loi vuot toc do: {total_speeding}")
     print(f"Da luu video: {output}")
+    print(f"Da luu JSON: {report_path}")
 
 
 def main():
@@ -673,7 +1004,15 @@ def main():
     parser.add_argument("--allowed", choices=VEHICLE_TYPES, nargs="+",
                         help="Loai xe duoc di trong lan chon bang --pick-lane.")
     parser.add_argument("--seconds", type=float, help="Gioi han so giay video de chay thu.")
+    parser.add_argument(
+        "--rules",
+        choices=("all", "lane", "red-light", "speed"),
+        nargs="+",
+        default=["all"],
+        help="Chon luat muon chay tu file --roi (VD: --rules lane, --rules red-light, --rules lane speed).",
+    )
     args = parser.parse_args()
+
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds phai lon hon 0.")
     if args.speed_limit is not None and (not math.isfinite(args.speed_limit) or args.speed_limit <= 0):
@@ -682,8 +1021,7 @@ def main():
         parser.error("--pick-lane can them --allowed de khai bao loai xe duoc phep.")
     if args.calibrate_speed:
         dimensions = (args.road_width, args.road_length)
-        if not all(value is not None and math.isfinite(value) and value > 0
-                   for value in dimensions):
+        if not all(value is not None and math.isfinite(value) and value > 0 for value in dimensions):
             parser.error("--calibrate-speed can --road-width va --road-length lon hon 0.")
         if args.calibrate_speed.exists():
             parser.error(f"{args.calibrate_speed} da ton tai. Hay chon ten file moi.")

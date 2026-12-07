@@ -17,6 +17,19 @@ VEHICLE_ALIASES = {
     "bus": "bus", "buses": "bus", "xebus": "bus", "xebuyt": "bus",
 }
 
+VEHICLE_LABELS = {
+    "motorbike": "Xe may",
+    "car": "O to",
+    "truck": "Xe tai",
+    "bus": "Xe buyt",
+}
+
+VIOLATION_LABELS = {
+    WRONG_LANE: "SAI LAN",
+    RED_LIGHT: "VUOT DEN DO",
+    SPEEDING: "VUOT TOC DO",
+}
+
 
 def normalize_vehicle_type(name):
     decomposed = unicodedata.normalize("NFKD", str(name).casefold().replace("đ", "d"))
