@@ -33,6 +33,30 @@ VIOLATION_LABELS = {
     SPEEDING: "VUOT TOC DO",
 }
 
+RED_LIGHT_LABELS = {"light_red", "red", "den_do", "den do"}
+GREEN_LIGHT_LABELS = {"light_green", "green", "den_xanh", "den xanh"}
+
+
+def normalize_light_label(raw_label: str) -> str | None:
+    label = str(raw_label or "").strip().lower()
+    if label in RED_LIGHT_LABELS:
+        return "light_red"
+    if label in GREEN_LIGHT_LABELS:
+        return "light_green"
+    return None
+
+
+def _box_area(bbox) -> float:
+    x1, y1, x2, y2 = bbox
+    return max(0.0, float(x2 - x1)) * max(0.0, float(y2 - y1))
+
+
+def _is_inside_region(inner_box, region_box) -> bool:
+    """Kiem tra tam cum den co nam trong lightBox."""
+    x1, y1, x2, y2 = inner_box
+    rx1, ry1, rx2, ry2 = region_box
+    return rx1 <= (x1 + x2) * 0.5 <= rx2 and ry1 <= (y1 + y2) * 0.5 <= ry2
+
 
 def normalize_vehicle_type(name):
     decomposed = unicodedata.normalize("NFKD", str(name).casefold().replace("đ", "d"))
@@ -122,7 +146,83 @@ class WrongLaneRule:
 
 
 class RedLightRule:
-    def __init__(self, stop_line, settings):
+    def __init__(self, stop_line=None, red_intervals=None, mode="manual", light_box=None,
+                 debounce_frames=4, direction="bottom_to_top", *, settings=None):
+        # Ho tro cach goi RedLightRule(stop_line, settings) cua detector hien tai.
+        if isinstance(red_intervals, dict):
+            settings, red_intervals = red_intervals, None
+        settings = settings or {}
+        self.mode = str(settings.get("mode", mode) or "manual").strip().lower()
+        if self.mode not in ("ai", "manual"):
+            raise ValueError("Che do den giao thong phai la 'ai' hoac 'manual'.")
+        light_box = settings.get("lightBox", light_box)
+        self.light_box = tuple(light_box) if light_box is not None else None
+        self.debounce_frames = max(1, int(settings.get("debounceFrames", debounce_frames)))
+        self.direction = settings.get("direction", direction)
+
+        if red_intervals is None and ("redLightIntervals" in settings or "intervals" in settings):
+            red_intervals = settings.get("redLightIntervals") or settings.get("intervals") or ()
+        self.red_intervals = []
+        for item in red_intervals or []:
+            if isinstance(item, dict):
+                start = float(item.get("startSec", item.get("start", 0.0)))
+                end = float(item.get("endSec", item.get("end", 0.0)))
+            else:
+                start, end = float(item[0]), float(item[1])
+            if end >= start:
+                self.red_intervals.append((start, end))
+
+        lamps = settings.get("lamps") or {}
+        self.lamps = {
+            color: tuple(round(value) for value in lamps[color])
+            for color in ("red", "yellow", "green") if color in lamps
+        }
+        self.cycle = settings.get("simulatedCycle")
+        if self.cycle is not None:
+            self.cycle = tuple(float(self.cycle[color]) for color in ("red", "green", "yellow"))
+            if not all(math.isfinite(value) and value > 0 for value in self.cycle):
+                raise ValueError("Thoi gian den mo phong phai la so duong.")
+
+        self._legacy_signal = (
+            self.mode == "manual" and "mode" not in settings and red_intervals is None
+            and (bool(self.lamps) or self.cycle is not None)
+        )
+        self.stop_line = stop_line
+        self.points = np.empty((0, 2), dtype=float)
+        if stop_line is not None:
+            self._configure_stop_line(stop_line)
+
+        self.margin = float(settings.get("lineMargin", 3))
+        self.stable_frames = max(1, int(settings.get("stableFrames", 3)))
+        self.state = "unknown"
+        self.raw_state = "unknown"
+        self.signal_frame = None
+        self.streak = 0
+        self.red_start = None
+        self.consecutive_red_frames = 0
+        self.ai_is_red = False
+        self.selected_light = None
+        self.previous_side = {}
+        self.pending_crossings = {}
+        self.last_seen = {}
+        self.violated_ids = set()
+
+    @classmethod
+    def from_config(cls, config: dict, frame_shape=None):
+        """Doc cau hinh den va quy doi toa do chuan hoa sang pixel."""
+        settings = dict(config.get("redLight") or config)
+        stop_line = settings.get("stopLine") or config.get("stopLine")
+        if frame_shape is not None:
+            height, width = frame_shape[:2]
+            light_box = settings.get("lightBox")
+            if light_box and all(0 <= value <= 1 for value in light_box):
+                x1, y1, x2, y2 = light_box
+                settings["lightBox"] = (x1 * width, y1 * height, x2 * width, y2 * height)
+            if stop_line and all(0 <= value <= 1 for point in stop_line for value in point):
+                stop_line = [(x * width, y * height) for x, y in stop_line]
+        return cls(stop_line=stop_line, settings=settings)
+
+    def _configure_stop_line(self, stop_line):
         self.points = np.asarray(stop_line, dtype=float)
         if (self.points.ndim != 2 or self.points.shape[1] != 2 or len(self.points) < 2
                 or not np.isfinite(self.points).all()):
@@ -134,33 +234,68 @@ class RedLightRule:
         self.tangents = vectors / self.segment_lengths[:, None]
         self.normals = np.column_stack((-self.tangents[:, 1], self.tangents[:, 0]))
         main_segment = int(np.argmax(self.segment_lengths))
+        if not self._legacy_signal:
+            direction_y = {"bottom_to_top": -1, "top_to_bottom": 1}.get(self.direction, 0)
+            if direction_y * self.normals[main_segment, 1] > 0:
+                self.normals *= -1
         self.main_tangent = self.tangents[main_segment]
         self.main_normal = self.normals[main_segment]
         self.offsets = (self.points - self.points[0]) @ self.main_tangent
         if np.any(np.diff(self.offsets) <= 0):
             raise ValueError("Cac doan stopLine phai noi tiep theo huong cua doan chinh.")
 
-        self.lamps = {
-            color: tuple(round(value) for value in settings["lamps"][color])
-            for color in ("red", "yellow", "green")
-        }
-        self.cycle = settings.get("simulatedCycle")
-        if self.cycle is not None:
-            self.cycle = tuple(float(self.cycle[color]) for color in ("red", "green", "yellow"))
-            if not all(math.isfinite(value) and value > 0 for value in self.cycle):
-                raise ValueError("Thoi gian den mo phong phai la so duong.")
+    def _select_target_light(self, detections):
+        valid = []
+        for bbox, raw_label, confidence in detections or ():
+            label = normalize_light_label(raw_label)
+            if label is not None:
+                valid.append((bbox, label, float(confidence)))
 
-        self.margin = float(settings.get("lineMargin", 3))
-        self.stable_frames = max(1, int(settings.get("stableFrames", 3)))
-        self.state = "unknown"
-        self.raw_state = "unknown"
-        self.signal_frame = None
-        self.streak = 0
-        self.red_start = None
-        self.previous_side = {}
-        self.pending_crossings = {}
-        self.last_seen = {}
-        self.violated_ids = set()
+        def priority(detection):
+            bbox, _, confidence = detection
+            in_region = self.light_box is not None and _is_inside_region(bbox, self.light_box)
+            return in_region, _box_area(bbox), confidence
+
+        return max(valid, key=priority, default=None)
+
+    def _set_red_start(self, timestamp_sec):
+        if timestamp_sec != self.red_start:
+            self.pending_crossings.clear()
+        self.red_start = timestamp_sec
+
+    def update_light_state(self, timestamp_sec: float, light_detections=None) -> bool:
+        """Cap nhat trang thai den do tu khoang thoi gian hoac ket qua AI cua frame."""
+        if self.mode == "manual":
+            self.selected_light = None
+            if not self._legacy_signal:
+                start = min(
+                    (start for start, end in self.red_intervals if start <= timestamp_sec <= end),
+                    default=None,
+                )
+                self._set_red_start(start)
+                self.state = "red" if start is not None else "green"
+            return self.state == "red"
+
+        self.selected_light = self._select_target_light(light_detections)
+        if self.selected_light is not None and self.selected_light[1] == "light_red":
+            if self.consecutive_red_frames == 0:
+                self._set_red_start(timestamp_sec)
+            self.consecutive_red_frames += 1
+            self.ai_is_red = self.consecutive_red_frames >= self.debounce_frames
+            self.state = "red" if self.ai_is_red else "unknown"
+        else:
+            self.consecutive_red_frames = 0
+            self.ai_is_red = False
+            self._set_red_start(None)
+            self.state = "green" if self.selected_light is not None else "unknown"
+        return self.ai_is_red
+
+    def is_red_active(self, timestamp_sec: float) -> bool:
+        if self.mode == "ai":
+            return self.ai_is_red
+        if self._legacy_signal:
+            return self.state == "red"
+        return any(start <= timestamp_sec <= end for start, end in self.red_intervals)
 
     def read_color(self, frame):
         height, width = frame.shape[:2]
@@ -181,21 +316,25 @@ class RedLightRule:
                 detected.append(color)
         return detected[0] if len(detected) == 1 else "unknown"
 
-    def update_signal(self, frame, frame_idx, fps=30.0):
+    def update_signal(self, frame, frame_idx, fps=30.0, light_detections=None):
+        elapsed = frame_idx / fps
+        if not self._legacy_signal:
+            if self.mode == "ai" and self.signal_frame != frame_idx - 1:
+                self.consecutive_red_frames = 0
+            self.update_light_state(elapsed, light_detections)
+            self.signal_frame = frame_idx
+            return
+
         if self.cycle is not None:
             red, green, yellow = self.cycle
             cycle_length = red + green + yellow
-            elapsed = frame_idx / fps
             phase = elapsed % cycle_length
-            previous_cycle_start = self.red_start
             if phase < red:
                 self.state = "red"
-                self.red_start = math.floor(elapsed / cycle_length) * cycle_length * fps
+                self._set_red_start(math.floor(elapsed / cycle_length) * cycle_length)
             else:
                 self.state = "green" if phase < red + green else "yellow"
-                self.red_start = None
-            if self.red_start is None or self.red_start != previous_cycle_start:
-                self.pending_crossings.clear()
+                self._set_red_start(None)
             return
 
         color = self.read_color(frame)
@@ -205,11 +344,11 @@ class RedLightRule:
         self.streak = self.streak + 1 if same_phase else 1
         self.raw_state = color
         self.signal_frame = frame_idx
-        self.red_start = frame_idx - self.streak + 1 if color == "red" else None
+        self._set_red_start((frame_idx - self.streak + 1) / fps if color == "red" else None)
         self.state = color if self.streak >= self.stable_frames else "unknown"
 
     def observe(self, track_id, bbox, frame_idx, fps):
-        if track_id in self.violated_ids:
+        if not self.points.size or track_id in self.violated_ids:
             return None
         previous = self.last_seen.get(track_id)
         if previous is None or previous[2] != frame_idx - 1:
@@ -228,8 +367,8 @@ class RedLightRule:
         elif (self.red_start is not None and previous is not None and previous[1] >= 0
               and side is not None and side[1] > 0):
             crossing = self._crossing_frame(previous, point, frame_idx)
-            if crossing is not None and crossing >= self.red_start:
-                self.pending_crossings[track_id] = crossing
+            if crossing is not None and crossing / fps >= self.red_start:
+                self.pending_crossings[track_id] = crossing / fps
 
         if abs(distance) > self.margin:
             if distance < 0 and side is not None and side[1] > 0:
@@ -241,8 +380,8 @@ class RedLightRule:
             side = self.previous_side[track_id] = (point, distance)
 
         pending = self.pending_crossings.get(track_id)
-        if self.state == "red" and pending is not None and side is not None and side[1] < 0:
-            return pending / fps
+        if pending is not None and side is not None and side[1] < 0 and self.is_red_active(frame_idx / fps):
+            return pending
         return None
 
     def _signed_distance(self, point):

@@ -57,6 +57,7 @@ LIGHT_BLUE_COLOR = (255, 206, 135)
 AI_DIR = Path(__file__).resolve().parent
 MODEL_PATH = AI_DIR / "weights" / "best.pt"
 PLATE_MODEL_PATH = AI_DIR / "weights" / "plate_best.pt"
+LIGHT_MODEL_PATH = AI_DIR / "weights" / "light_best.pt"
 TEST_VIDEO = AI_DIR.parent / "uploads" / "videos" / "video_test.mp4"
 RUNS_DIR = AI_DIR.parent / "runs"
 EVIDENCE_DIR = AI_DIR.parent / "uploads" / "evidence"
@@ -517,9 +518,15 @@ def draw_non_motorized_box(canvas, bbox, track_id, label_text):
     )
 
 
+def has_red_light_config(config):
+    return "redLight" in config or (
+        bool(config.get("stopLine")) and any(key in config for key in ("redLightIntervals", "intervals", "mode"))
+    )
+
+
 class TrafficDetector:
     def __init__(self, session_id, roi_config, device="cpu", model_path=MODEL_PATH,
-                 *, auto_speed=None, speed_limit_kmh=None):
+                 *, auto_speed=None, speed_limit_kmh=None, frame_shape=None):
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id):
             raise ValueError("session_id chi gom chu, so, dau gach ngang hoac gach duoi.")
         self.session_id = session_id
@@ -529,8 +536,9 @@ class TrafficDetector:
         self.lane_overlays = prepare_lane_overlays(self.rule.lanes)
 
         self.red_light = None
-        if "redLight" in roi_config:
-            self.red_light = RedLightRule(roi_config["stopLine"], roi_config["redLight"])
+        if has_red_light_config(roi_config):
+            self.red_light = RedLightRule.from_config(roi_config, frame_shape)
+        self.light_model = None
 
         calibration = roi_config.get("speedCalibration")
         self.speed = SpeedEstimator(calibration) if (auto_speed is None and calibration is not None) else None
@@ -552,6 +560,30 @@ class TrafficDetector:
         self.track_plates = {}
         self.track_events = {}  # {track_id: [event_dict, ...]}
 
+    def _detect_traffic_lights(self, frame):
+        """Chay light_best.pt khi RedLightRule o che do AI."""
+        if self.red_light is None or self.red_light.mode != "ai":
+            return []
+        if self.light_model is None:
+            if not LIGHT_MODEL_PATH.exists():
+                LOGGER.warning("Khong tim thay model den giao thong: %s", LIGHT_MODEL_PATH)
+                return []
+            self.light_model = YOLO(str(LIGHT_MODEL_PATH))
+
+        results = self.light_model.predict(frame, device=self.device, conf=0.35, verbose=False)
+        if not results or results[0].boxes is None:
+            return []
+
+        boxes = results[0].boxes
+        names = results[0].names or {}
+        coordinates = boxes.xyxy.cpu().tolist()
+        class_ids = boxes.cls.int().cpu().tolist()
+        confidences = boxes.conf.cpu().tolist()
+        return [
+            (bbox, names.get(class_id, ""), float(confidence))
+            for bbox, class_id, confidence in zip(coordinates, class_ids, confidences)
+        ]
+
     def _draw_red_light_overlay(self, canvas, occupied, frame_width):
         red_light = self.red_light
         state_colors = {
@@ -563,20 +595,37 @@ class TrafficDetector:
         color = state_colors[red_light.state]
         points = np.rint(red_light.points).astype(np.int32)
         thickness = max(3, round(frame_width / 340))
-        cv2.polylines(canvas, [points], False, (20, 20, 20), thickness + 4, cv2.LINE_AA)
-        cv2.polylines(canvas, [points], False, (0, 0, 255), thickness, cv2.LINE_AA)
+        if len(points):
+            cv2.polylines(canvas, [points], False, (20, 20, 20), thickness + 4, cv2.LINE_AA)
+            cv2.polylines(canvas, [points], False, (0, 0, 255), thickness, cv2.LINE_AA)
         for (start_x, start_y), (end_x, end_y) in zip(points, points[1:]):
             occupied.append((
                 min(start_x, end_x), min(start_y, end_y) - thickness,
                 max(start_x, end_x) + 1, max(start_y, end_y) + thickness + 1,
             ))
+        simulated = red_light.cycle is not None and red_light._legacy_signal
         for name, (x1, y1, x2, y2) in red_light.lamps.items():
-            border = color if red_light.cycle is None and name == red_light.state else (120, 120, 120)
+            border = color if not simulated and name == red_light.state else (120, 120, 120)
             cv2.rectangle(canvas, (x1, y1), (x2 - 1, y2 - 1), border, 1)
+
+        if red_light.light_box is not None:
+            x1, y1, x2, y2 = (round(value) for value in red_light.light_box)
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), (255, 255, 0), 1, cv2.LINE_AA)
+
+        if red_light.selected_light is not None:
+            bbox, light_label, _ = red_light.selected_light
+            x1, y1, x2, y2 = (round(value) for value in bbox)
+            light_color = (0, 0, 255) if light_label == "light_red" else (0, 220, 0)
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), light_color, 2, cv2.LINE_AA)
+            label = f"{light_label} ({red_light.consecutive_red_frames}/{red_light.debounce_frames})"
+            cv2.putText(
+                canvas, label, (x1, max(18, y1 - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, light_color, 2, cv2.LINE_AA,
+            )
 
         status = {"red": "DO", "yellow": "VANG", "green": "XANH", "unknown": "CHUA RO"}
         label = f"DEN: {status[red_light.state]}"
-        if red_light.cycle is not None:
+        if simulated:
             label += " | MO PHONG"
         draw_vehicle_tag(canvas, label, (8, 2, 8, 2), occupied, color, background=True)
 
@@ -605,7 +654,8 @@ class TrafficDetector:
         canvas = draw_lanes(frame, self.lane_overlays, self.label_positions)
         occupied = []
         if self.red_light is not None:
-            self.red_light.update_signal(frame, frame_idx, fps)
+            light_detections = self._detect_traffic_lights(frame)
+            self.red_light.update_signal(frame, frame_idx, fps, light_detections=light_detections)
             self._draw_red_light_overlay(canvas, occupied, frame.shape[1])
 
         annotated = canvas.copy()
@@ -1046,13 +1096,23 @@ def load_roi_config(path, frame_shape):
         calibration["imagePoints"] = [
             [x * scale_x, y * scale_y] for x, y in calibration["imagePoints"]
         ]
-    if "redLight" in config:
-        config["stopLine"] = [[x * scale_x, y * scale_y] for x, y in config["stopLine"]]
-        settings = config["redLight"]
-        settings["lamps"] = {
-            name: [x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y]
-            for name, (x1, y1, x2, y2) in settings["lamps"].items()
-        }
+    if has_red_light_config(config):
+        settings = config.get("redLight") or config
+        line_config = settings if settings.get("stopLine") else config
+        stop_line = line_config.get("stopLine")
+        if stop_line and not all(0 <= value <= 1 for point in stop_line for value in point):
+            line_config["stopLine"] = [[x * scale_x, y * scale_y] for x, y in stop_line]
+
+        light_box = settings.get("lightBox")
+        if light_box and not all(0 <= value <= 1 for value in light_box):
+            x1, y1, x2, y2 = light_box
+            settings["lightBox"] = [x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y]
+
+        if settings.get("lamps"):
+            settings["lamps"] = {
+                name: [x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y]
+                for name, (x1, y1, x2, y2) in settings["lamps"].items()
+            }
         settings["lineMargin"] = settings.get("lineMargin", 3) * scale_y
     return config
 
@@ -1106,7 +1166,7 @@ def run_wrong_lane_demo(args):
         else:
             config = {}
 
-        selected_rules = set(getattr(args, "rules", ["all"]))
+        selected_rules = {rule.replace("_", "-") for rule in getattr(args, "rules", ["lane"])}
         speed_selected = "all" in selected_rules or "speed" in selected_rules
         speed_path = getattr(args, "speed_calibration", None)
         if speed_selected and speed_path is not None:
@@ -1133,14 +1193,14 @@ def run_wrong_lane_demo(args):
             auto_speed = AutoSpeedEstimator(fps)
 
         lane_enabled = bool(config.get("lanes"))
-        red_light_enabled = "redLight" in config
+        red_light_enabled = has_red_light_config(config)
         speed_enabled = auto_speed is not None or "speedCalibration" in config
         if not (lane_enabled or red_light_enabled or speed_enabled):
             raise ValueError("Cau hinh can co lan duong, den giao thong hoac vung do toc do.")
 
         detector = TrafficDetector(
             f"demo_{uuid4().hex[:12]}", config, device=args.device,
-            auto_speed=auto_speed, speed_limit_kmh=speed_limit_kmh,
+            auto_speed=auto_speed, speed_limit_kmh=speed_limit_kmh, frame_shape=frame.shape,
         )
         mode = "red_light" if red_light_enabled else "wrong_lane"
         if speeding_enabled:
@@ -1224,10 +1284,10 @@ def main():
     parser.add_argument("--seconds", type=float, help="Gioi han so giay video de chay thu.")
     parser.add_argument(
         "--rules",
-        choices=("all", "lane", "red-light", "speed"),
+        choices=("all", "lane", "red-light", "red_light", "speed"),
         nargs="+",
-        default=["all"],
-        help="Chon luat muon chay tu file --roi (VD: --rules lane, --rules red-light, --rules lane speed).",
+        default=["lane"],
+        help="Chon luat tu file --roi (mac dinh: lane, VD: --rules red_light, --rules lane speed).",
     )
     args = parser.parse_args()
 
