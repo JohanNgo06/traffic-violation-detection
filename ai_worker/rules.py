@@ -1,3 +1,5 @@
+"""Traffic violation detection rules: wrong lane, red light, and speeding."""
+
 from collections import deque
 import math
 import unicodedata
@@ -9,6 +11,7 @@ VEHICLE_TYPES = ("motorbike", "car", "truck", "bus")
 WRONG_LANE = "WRONG_LANE"
 RED_LIGHT = "RED_LIGHT"
 SPEEDING = "SPEEDING"
+
 VEHICLE_ALIASES = {
     "car": "car", "cars": "car", "oto": "car", "xeoto": "car", "automobile": "car",
     "truck": "truck", "trucks": "truck", "xetai": "truck", "lorry": "truck",
@@ -64,7 +67,7 @@ class WrongLaneRule:
 
     def observe_frame(self, track_id, bbox, vehicle_type, frame_idx, fps, frame_shape=None):
         x1, _, x2, y2 = bbox
-        anchor = ((x1 + x2) / 2, y2)
+        anchor = ((x1 + x2) * 0.5, float(y2))
         if self.last_seen.get(track_id) != frame_idx - 1:
             self.track_history[track_id] = deque(maxlen=25)
             self.wrong_streak.pop(track_id, None)
@@ -86,15 +89,16 @@ class WrongLaneRule:
         return lane_name, True, streak >= required
 
     def lane_at(self, anchor, frame_shape):
+        if self.sample_style is not None and frame_shape is not None:
+            x, y = anchor
+            if not (0 <= x < frame_shape[1] and y < frame_shape[0] - 2):
+                return None, ()
+
         for name, polygon, allowed_types in self.lanes:
             if self.sample_style is None:
                 inside = cv2.pointPolygonTest(polygon, anchor, False) >= 0
             else:
                 x, y = anchor
-                if frame_shape is not None and (
-                    not 0 <= x < frame_shape[1] or y >= frame_shape[0] - 2
-                ):
-                    break
                 margin = self.sample_style["sideMargin"]
                 inside = (
                     cv2.pointPolygonTest(polygon, (x - margin, y), False) > 0
@@ -112,8 +116,8 @@ class WrongLaneRule:
 
     def prune_missing_tracks(self, visible_ids):
         for track_id in self.last_seen.keys() - visible_ids:
-            del self.last_seen[track_id]
-            del self.track_history[track_id]
+            self.last_seen.pop(track_id, None)
+            self.track_history.pop(track_id, None)
             self.wrong_streak.pop(track_id, None)
 
 
@@ -135,13 +139,17 @@ class RedLightRule:
         self.offsets = (self.points - self.points[0]) @ self.main_tangent
         if np.any(np.diff(self.offsets) <= 0):
             raise ValueError("Cac doan stopLine phai noi tiep theo huong cua doan chinh.")
-        self.lamps = {color: tuple(round(value) for value in settings["lamps"][color])
-                      for color in ("red", "yellow", "green")}
+
+        self.lamps = {
+            color: tuple(round(value) for value in settings["lamps"][color])
+            for color in ("red", "yellow", "green")
+        }
         self.cycle = settings.get("simulatedCycle")
         if self.cycle is not None:
             self.cycle = tuple(float(self.cycle[color]) for color in ("red", "green", "yellow"))
             if not all(math.isfinite(value) and value > 0 for value in self.cycle):
                 raise ValueError("Thoi gian den mo phong phai la so duong.")
+
         self.margin = float(settings.get("lineMargin", 3))
         self.stable_frames = max(1, int(settings.get("stableFrames", 3)))
         self.state = "unknown"
@@ -164,7 +172,6 @@ class RedLightRule:
             hue, saturation, value = cv2.split(hsv)
             bright = (saturation >= 105) & (value >= 170)
             if color == "red":
-                # The upper lamp can look orange when it is overexposed.
                 matches = (hue <= 23) | (hue >= 165)
             elif color == "yellow":
                 matches = (hue >= 10) & (hue <= 42)
@@ -211,7 +218,7 @@ class RedLightRule:
             self.pending_crossings.pop(track_id, None)
 
         x1, _, x2, y2 = bbox
-        point = np.asarray(((x1 + x2) / 2, y2))
+        point = np.asarray(((x1 + x2) * 0.5, float(y2)))
         distance = self._signed_distance(point)
         self.last_seen[track_id] = (point, distance, frame_idx)
         side = self.previous_side.get(track_id)
@@ -233,7 +240,6 @@ class RedLightRule:
                     self.pending_crossings.pop(track_id, None)
             side = self.previous_side[track_id] = (point, distance)
 
-        # Keep crossings from the first red frames until the lamp is confirmed.
         pending = self.pending_crossings.get(track_id)
         if self.state == "red" and pending is not None and side is not None and side[1] < 0:
             return pending / fps
@@ -262,8 +268,7 @@ class RedLightRule:
                     intersections.append(max(0.0, min(1.0, fraction)))
         if not intersections:
             return None
-        fraction = min(intersections)
-        return old_frame + (frame_idx - old_frame) * fraction
+        return old_frame + (frame_idx - old_frame) * min(intersections)
 
     def mark_violation(self, track_id):
         self.violated_ids.add(track_id)
@@ -273,7 +278,7 @@ class RedLightRule:
 
     def prune_missing_tracks(self, visible_ids):
         for track_id in self.last_seen.keys() - visible_ids:
-            self.last_seen.pop(track_id)
+            self.last_seen.pop(track_id, None)
             self.previous_side.pop(track_id, None)
             self.pending_crossings.pop(track_id, None)
 
@@ -302,4 +307,4 @@ class SpeedingRule:
 
     def prune_missing_tracks(self, visible_ids):
         for track_id in self.above_limit.keys() - visible_ids:
-            del self.above_limit[track_id]
+            self.above_limit.pop(track_id, None)

@@ -42,6 +42,18 @@ except ImportError:
         normalize_vehicle_type,
     )
 
+NON_MOTORIZED_LABELS = {
+    "person": "Nguoi di bo",
+    "pedestrian": "Nguoi di bo",
+    "nguoi di bo": "Nguoi di bo",
+    "bicycle": "Xe dap",
+    "bike": "Xe dap",
+    "xe dap": "Xe dap",
+}
+
+# Mau xanh duong nhat theo he BGR cua OpenCV.
+LIGHT_BLUE_COLOR = (255, 206, 135)
+
 AI_DIR = Path(__file__).resolve().parent
 MODEL_PATH = AI_DIR / "weights" / "best.pt"
 PLATE_MODEL_PATH = AI_DIR / "weights" / "plate_best.pt"
@@ -205,12 +217,15 @@ class PlateRecognizer:
         self.reader = None
         self.model_unavailable = False
         self.reader_unavailable = False
-        self._clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4, 4))
 
     def crop(self, vehicle_crop, vehicle_box):
-        """Chay plate_best.pt tren anh cat xe (_crop) de lay vung bien so."""
+        plate_crop, _ = self.crop_with_conf(vehicle_crop, vehicle_box)
+        return plate_crop
+
+    def crop_with_conf(self, vehicle_crop, vehicle_box):
+        """Chay plate_best.pt va tra ve (anh_bien_so, det_conf)."""
         if self.model_unavailable:
-            return None
+            return None, 0.0
         try:
             if self.model is None:
                 if not self.model_path.is_file():
@@ -222,14 +237,14 @@ class PlateRecognizer:
         except (ImportError, OSError, RuntimeError, ValueError, cv2.error) as error:
             self.model_unavailable = self.model is None
             LOGGER.warning("Khong the cat bien so bang plate_best.pt: %s", error)
-            return None
+            return None, 0.0
         if boxes is None:
-            return None
+            return None, 0.0
 
         vehicle_x1, vehicle_y1, vehicle_x2, vehicle_y2 = vehicle_box
         height, width = vehicle_crop.shape[:2]
         detections = zip(boxes.conf.cpu().tolist(), boxes.xyxy.cpu().tolist())
-        for _, (x1, y1, x2, y2) in sorted(detections, key=lambda item: item[0], reverse=True):
+        for det_conf, (x1, y1, x2, y2) in sorted(detections, key=lambda item: item[0], reverse=True):
             center_x, center_y = (x1 + x2) * 0.5, (y1 + y2) * 0.5
             if not (vehicle_x1 <= center_x <= vehicle_x2 and vehicle_y1 <= center_y <= vehicle_y2):
                 continue
@@ -241,73 +256,145 @@ class PlateRecognizer:
             right = min(width, math.ceil(x2 + pad_x))
             bottom = min(height, math.ceil(y2 + pad_y))
             if left < right and top < bottom:
-                return vehicle_crop[top:bottom, left:right].copy()
-        return None
+                return vehicle_crop[top:bottom, left:right].copy(), float(det_conf)
+        return None, 0.0
 
-    def _enhance_glare_plate(self, plate_crop):
-        """Tien xu ly giam choi sang va tang tuong phan cho FastPlateOCR."""
-        lab = cv2.cvtColor(plate_crop, cv2.COLOR_BGR2LAB)
+    @staticmethod
+    def _upscale_plate(plate_crop, target_width=180):
+        """Phong to bien so nho bang Lanczos4 de giu net cong cua ky tu."""
+        height, width = plate_crop.shape[:2]
+        if width <= 0 or height <= 0 or width >= target_width:
+            return plate_crop
+        scale = target_width / width
+        new_height = max(32, round(height * scale))
+        return cv2.resize(plate_crop, (target_width, new_height), interpolation=cv2.INTER_LANCZOS4)
+
+    @staticmethod
+    def _unsharp_mask(image, sigma=1.2, amount=1.65):
+        """Lam sac net vien ky tu bang Unsharp Masking."""
+        blurred = cv2.GaussianBlur(image, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        return cv2.addWeighted(image, amount, blurred, -(amount - 1.0), 0)
+
+    @classmethod
+    def restore_plate_image(cls, plate_crop, strong_deglare=True):
+        """Khoi phuc bien so bi mo, nho va chay sang trang loa."""
+        upscaled = cls._upscale_plate(plate_crop)
+        lab = cv2.cvtColor(upscaled, cv2.COLOR_BGR2LAB)
         l_chan, a_chan, b_chan = cv2.split(lab)
-        l_chan = self._clahe.apply(l_chan)
-        enhanced = cv2.cvtColor(cv2.merge((l_chan, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
-        gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
 
-        # Ha gamma neu bien so bi choi sang qua muc
-        mean_val = float(np.mean(gray))
-        if mean_val > 155:
-            gamma = 1.6 if mean_val <= 195 else 2.1
+        # Keo dai tuong phan theo phan vi de lam dam net chu nhat.
+        p_low, p_high = np.percentile(l_chan, (2, 98))
+        contrast = p_high - p_low
+        l_norm = l_chan
+        if contrast > 12:
+            stretched = (l_chan.astype(np.float32) - p_low) * (255.0 / contrast)
+            l_norm = np.clip(stretched, 0, 255).astype(np.uint8)
+
+        mean_l = float(l_norm.mean())
+        if strong_deglare or mean_l > 155.0:
+            gamma = 1.95 if mean_l > 165.0 else 1.55
             table = np.array(
                 [((i / 255.0) ** gamma) * 255 for i in range(256)], dtype=np.uint8
             )
-            gray = cv2.LUT(gray, table)
+            l_norm = cv2.LUT(l_norm, table)
 
-        # Khu nhieu nhe va lam sac net vien ky tu
-        denoised = cv2.bilateralFilter(gray, d=5, sigmaColor=40, sigmaSpace=40)
-        blurred = cv2.GaussianBlur(denoised, (0, 0), 1.2)
-        sharpened = cv2.addWeighted(denoised, 1.4, blurred, -0.4, 0)
-        return sharpened
+        clahe = cv2.createCLAHE(clipLimit=3.2, tileGridSize=(4, 4))
+        l_clahe = clahe.apply(l_norm)
+        merged = cv2.cvtColor(cv2.merge((l_clahe, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
+        denoised = cv2.bilateralFilter(merged, d=5, sigmaColor=35, sigmaSpace=35)
+        return cls._unsharp_mask(denoised, sigma=1.1, amount=1.7)
+
+    @classmethod
+    def _build_plate_variants(cls, plate_crop):
+        """Tao 4 bien the anh bien so de FastPlateOCR chon ket qua tot nhat."""
+        upscaled = cls._upscale_plate(plate_crop)
+        restored_strong = cls.restore_plate_image(upscaled, strong_deglare=True)
+        restored_soft = cls.restore_plate_image(upscaled, strong_deglare=False)
+        gray = cv2.cvtColor(restored_strong, cv2.COLOR_BGR2GRAY)
+        gray_bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        return [restored_strong, restored_soft, gray_bgr, upscaled]
 
     @staticmethod
-    def _extract_plate_text(prediction):
-        """Lay chuoi bien so tu PlatePrediction, chuoi hoac cap ket qua cu."""
-        if hasattr(prediction, "plate"):
-            return str(prediction.plate)
+    def _extract_plate_and_conf(prediction):
+        """Lay chuoi bien so va do tin cay trung binh cua cac ky tu."""
+        plate = getattr(prediction, "plate", prediction)
+        char_probs = getattr(prediction, "char_probs", None)
         if isinstance(prediction, (tuple, list)) and prediction:
-            return str(prediction[0])
-        return str(prediction)
+            plate = prediction[0]
+            if len(prediction) > 1:
+                char_probs = prediction[1]
 
-    def read(self, plate_crop):
-        """Doc ky tu bien so bang FastPlateOCR va chuan hoa theo Regex VN."""
+        if char_probs is not None:
+            try:
+                probs = np.asarray(char_probs, dtype=float)
+                if probs.size > 0 and np.isfinite(probs).all():
+                    return str(plate), float(np.mean(probs))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return str(plate), 0.85
+
+    def _read_best_prediction(self, source, det_conf):
+        predictions = self.reader.run(source, return_confidence=True)
+        if (
+            isinstance(predictions, tuple)
+            and len(predictions) == 2
+            and isinstance(predictions[1], np.ndarray)
+        ):
+            # FastPlateOCR 1.0 tra ve (danh_sach_bien_so, ma_tran_conf).
+            plates, char_probs = predictions
+            predictions = zip(plates, char_probs)
+
+        best_plate, best_conf = UNKNOWN_PLATE, 0.0
+        for prediction in predictions:
+            raw_text, ocr_conf = self._extract_plate_and_conf(prediction)
+            plate_number = normalize_plate_number(raw_text)
+            total_conf = round(det_conf * ocr_conf, 4)
+            if plate_number != UNKNOWN_PLATE and total_conf > best_conf:
+                best_plate, best_conf = plate_number, total_conf
+        return best_plate, best_conf
+
+    def read(self, plate_crop, det_conf=1.0):
+        plate_number, _, _ = self.read_with_conf(plate_crop, det_conf=det_conf)
+        return plate_number
+
+    def read_with_conf(self, plate_crop, det_conf=1.0):
+        """Tra ve (bien_so_chuan_hoa, det_conf * ocr_conf, anh_bien_so_BGR)."""
         if self.reader_unavailable or plate_crop is None or plate_crop.size == 0:
-            return UNKNOWN_PLATE
+            return UNKNOWN_PLATE, 0.0, None
         try:
             if self.reader is None:
                 from fast_plate_ocr import LicensePlateRecognizer
                 self.reader = LicensePlateRecognizer(self.ocr_model_name)
 
+            det_conf = float(det_conf)
             # FastPlateOCR yeu cau mang anh dung che do mau cua model.
             use_rgb = self.reader.config.image_color_mode == "rgb"
-            enhanced = self._enhance_glare_plate(plate_crop)
-            if use_rgb:
-                enhanced = cv2.cvtColor(enhanced, cv2.COLOR_GRAY2RGB)
-            for prediction in self.reader.run(enhanced):
-                plate_number = normalize_plate_number(self._extract_plate_text(prediction))
-                if plate_number != UNKNOWN_PLATE:
-                    return plate_number
-
-            # Thu lai tren anh goc neu anh da xu ly khong cho bien hop le.
             color_code = cv2.COLOR_BGR2RGB if use_rgb else cv2.COLOR_BGR2GRAY
-            original = cv2.cvtColor(plate_crop, color_code)
-            for prediction in self.reader.run(original):
-                plate_number = normalize_plate_number(self._extract_plate_text(prediction))
-                if plate_number != UNKNOWN_PLATE:
-                    return plate_number
+            variants = self._build_plate_variants(plate_crop)
 
-            return UNKNOWN_PLATE
+            best_plate, best_conf, best_visual = UNKNOWN_PLATE, 0.0, None
+            for variant in variants:
+                ocr_image = cv2.cvtColor(variant, color_code)
+                plate_number, conf = self._read_best_prediction(ocr_image, det_conf)
+                if conf > best_conf:
+                    best_plate, best_conf, best_visual = plate_number, conf, variant
+                if best_conf >= 0.93:
+                    break
+
+            # Thu anh goc neu anh nho da phong to van khong cho bien hop le.
+            if best_visual is None and variants[-1] is not plate_crop:
+                original = cv2.cvtColor(plate_crop, color_code)
+                best_plate, best_conf = self._read_best_prediction(original, det_conf)
+                if best_plate != UNKNOWN_PLATE:
+                    best_visual = plate_crop
+
+            return best_plate, best_conf, best_visual
         except (ImportError, OSError, RuntimeError, ValueError, cv2.error) as error:
             self.reader_unavailable = self.reader is None
             LOGGER.warning("Khong the doc bien so bang FastPlateOCR: %s", error)
-            return UNKNOWN_PLATE
+            return UNKNOWN_PLATE, 0.0, None
+
+
 # Frame drawing and tracking
 
 def draw_id(frame, label, x1, y1):
@@ -400,6 +487,36 @@ def draw_vehicle_tag(frame, label, bbox, occupied, text_color=(255, 255, 255), *
     cv2.putText(frame, label, origin, font, scale, text_color, thickness, cv2.LINE_AA)
 
 
+def draw_non_motorized_box(canvas, bbox, track_id, label_text):
+    """Ve khung bao mau xanh duong nhat cho Nguoi di bo / Xe dap."""
+    x1, y1, x2, y2 = (round(v) for v in bbox)
+    cv2.rectangle(canvas, (x1, y1), (x2, y2), LIGHT_BLUE_COLOR, 2, cv2.LINE_AA)
+
+    tag = f"{label_text} | ID {track_id}" if track_id is not None else label_text
+    scale = max(0.45, min(0.75, canvas.shape[1] / 1800))
+    (text_w, text_h), baseline = cv2.getTextSize(
+        tag, cv2.FONT_HERSHEY_SIMPLEX, scale, 1
+    )
+    top = max(text_h + baseline + 6, y1)
+    cv2.rectangle(
+        canvas,
+        (x1, top - text_h - baseline - 6),
+        (x1 + text_w + 8, top),
+        LIGHT_BLUE_COLOR,
+        -1,
+    )
+    cv2.putText(
+        canvas,
+        tag,
+        (x1 + 4, top - baseline - 3),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        scale,
+        (20, 20, 20),
+        1,
+        cv2.LINE_AA,
+    )
+
+
 class TrafficDetector:
     def __init__(self, session_id, roi_config, device="cpu", model_path=MODEL_PATH,
                  *, auto_speed=None, speed_limit_kmh=None):
@@ -431,6 +548,9 @@ class TrafficDetector:
                 for (name, polygon, _), lane in zip(self.rule.lanes, roi_config.get("lanes") or [])
             }
         self.model = YOLO(str(model_path))
+        # Cache bien so tot nhat theo track_id: {track_id: {"plateNumber": str, "conf": float, "plateImageUrl": str | None}}
+        self.track_plates = {}
+        self.track_events = {}  # {track_id: [event_dict, ...]}
 
     def _draw_red_light_overlay(self, canvas, occupied, frame_width):
         red_light = self.red_light
@@ -470,6 +590,10 @@ class TrafficDetector:
             self.auto_speed.prune(visible_ids)
         if self.speeding is not None:
             self.speeding.prune_missing_tracks(visible_ids)
+        for track_id in self.track_plates.keys() - visible_ids:
+            self.track_plates.pop(track_id, None)
+        for track_id in self.track_events.keys() - visible_ids:
+            self.track_events.pop(track_id, None)
 
     def process_frame(self, frame, frame_idx, fps):
         fps = video_fps(fps)
@@ -498,13 +622,35 @@ class TrafficDetector:
         tags = []
 
         for track_id, bbox, class_id in zip(track_ids, coordinates, class_ids):
-            vehicle_type = normalize_vehicle_type(result.names[class_id])
-            if vehicle_type is None and (
-                self.label_positions is not None or self.red_light is not None or self.auto_speed is not None
-            ):
+            raw_name = str(result.names.get(class_id, "")).strip().lower()
+            non_motorized_label = NON_MOTORIZED_LABELS.get(raw_name)
+            if non_motorized_label is not None:
+                draw_non_motorized_box(annotated, bbox, track_id, non_motorized_label)
+                continue
+
+            vehicle_type = normalize_vehicle_type(raw_name)
+            if vehicle_type is None:
                 continue
 
             pixel_bbox = tuple(round(value) for value in bbox)
+            cached_plate = self.track_plates.get(track_id)
+            has_violation = track_id in self.track_events
+
+            # Quet moi 2 frame cho xe da vi pham neu bien so chua du tin cay.
+            urgent_ocr = (
+                has_violation
+                and frame_idx % 2 == 0
+                and (cached_plate is None or cached_plate["conf"] < 0.88)
+            )
+            # Quet moi 10 frame cho xe chua vi pham de luu bien so vao cache.
+            background_ocr = (
+                not has_violation
+                and frame_idx % 10 == 0
+                and (cached_plate is None or cached_plate["conf"] < 0.85)
+            )
+            if urgent_ocr or background_ocr:
+                self._observe_and_cache_plate(frame, pixel_bbox, track_id)
+
             lane_name, wrong, active = self.rule.observe_frame(
                 track_id, bbox, vehicle_type, frame_idx, fps, frame.shape
             )
@@ -516,7 +662,7 @@ class TrafficDetector:
                     self.rule.mark_violation(track_id)
                     violations.append(violation)
 
-            if self.red_light is not None and vehicle_type is not None:
+            if self.red_light is not None:
                 crossing = self.red_light.observe(track_id, bbox, frame_idx, fps)
                 if crossing is not None:
                     violation = self._save_evidence(
@@ -539,7 +685,7 @@ class TrafficDetector:
                     label = f"{v_name} | ID {track_id}"
 
             kmh = None
-            if vehicle_type is not None and (self.auto_speed is not None or self.speed is not None):
+            if self.auto_speed is not None or self.speed is not None:
                 if self.auto_speed is not None:
                     kmh = self.auto_speed.observe(
                         track_id, VEHICLE_LABELS[vehicle_type], bbox, frame_idx, frame.shape[0],
@@ -585,6 +731,70 @@ class TrafficDetector:
             draw_vehicle_tag(annotated, label, bbox, occupied, text_color)
         return annotated, violations
 
+    def _save_plate_image(self, track_id, plate_crop):
+        """Khoi phuc do net anh bien so roi luu vao uploads/evidence/."""
+        EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+        plate_name = f"{self.session_id}_{track_id}_plate.jpg"
+        restored_plate = PlateRecognizer.restore_plate_image(plate_crop, strong_deglare=True)
+        success, jpeg = cv2.imencode(".jpg", restored_plate, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        if not success:
+            raise OSError(f"Khong ma hoa duoc anh bien so: {plate_name}")
+        (EVIDENCE_DIR / plate_name).write_bytes(jpeg.tobytes())
+        return f"/uploads/evidence/{plate_name}"
+
+    def _observe_and_cache_plate(self, original_frame, pixel_bbox, track_id):
+        """Cap nhat bien so co conf cao hon va dong bo cac su kien cua xe."""
+        x1, y1, x2, y2 = pixel_bbox
+        height, width = original_frame.shape[:2]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width - 1, x2), min(height - 1, y2)
+        if x1 >= x2 or y1 >= y2:
+            return None
+
+        left, top = max(0, x1 - 20), max(0, y1 - 20)
+        right, bottom = min(width, x2 + 21), min(height, y2 + 21)
+        vehicle_crop = original_frame[top:bottom, left:right]
+        plate_crop, det_conf = self.plates.crop_with_conf(
+            vehicle_crop, (x1 - left, y1 - top, x2 - left, y2 - top)
+        )
+        if plate_crop is None:
+            return None
+
+        plate_number, total_conf, _ = self.plates.read_with_conf(plate_crop, det_conf=det_conf)
+        cached = self.track_plates.get(track_id)
+
+        if plate_number != UNKNOWN_PLATE and (cached is None or total_conf > cached["conf"]):
+            plate_url = self._save_plate_image(track_id, plate_crop)
+            cached = {
+                "plateNumber": plate_number,
+                "conf": total_conf,
+                "plateImageUrl": plate_url,
+            }
+            self.track_plates[track_id] = cached
+
+            for event in self.track_events.get(track_id, []):
+                plate_changed = (
+                    event.get("plateNumber") != plate_number or event.get("plateImageUrl") != plate_url
+                )
+                event["plateNumber"] = plate_number
+                event["plateImageUrl"] = plate_url
+                if plate_changed:
+                    LOGGER.info(
+                        "Da dong bo bien so %s (conf=%.2f) cho track_id=%s (%s)",
+                        plate_number, total_conf, track_id, event["violationType"],
+                    )
+        elif cached is None:
+            # Luu tam anh crop bien so du OCR chua doc duoc ky tu.
+            plate_url = self._save_plate_image(track_id, plate_crop)
+            cached = {
+                "plateNumber": UNKNOWN_PLATE,
+                "conf": 0.0,
+                "plateImageUrl": plate_url,
+            }
+            self.track_plates[track_id] = cached
+
+        return cached
+
     def _save_evidence(self, original, canvas, bbox, track_id, vehicle_type, t_sec,
                        violation_type=WRONG_LANE, *, speed_details=None):
         x1, y1, x2, y2 = bbox
@@ -612,7 +822,6 @@ class TrafficDetector:
         left, top = max(0, x1 - 20), max(0, y1 - 20)
         right, bottom = min(width, x2 + 21), min(height, y2 + 21)
         crop = original[top:bottom, left:right]
-        plate = self.plates.crop(crop, (x1 - left, y1 - top, x2 - left, y2 - top))
 
         font = cv2.FONT_HERSHEY_SIMPLEX
         scale = max(0.9, max(crop.shape[:2]) / 320)
@@ -633,18 +842,18 @@ class TrafficDetector:
             crop, label, (text_x, text_height + padding), font, scale, text_red, thickness, cv2.LINE_AA,
         )
 
+        cached = self._observe_and_cache_plate(original, visible_box, track_id)
+        if cached is None:
+            cached = self.track_plates.get(track_id)
+        plate_number = cached["plateNumber"] if cached is not None else UNKNOWN_PLATE
+        plate_image_url = cached["plateImageUrl"] if cached is not None else None
+
         prefix = f"{self.session_id}_{track_id}_{violation_type}"
         full_name = f"{prefix}_full.jpg"
         crop_name = f"{prefix}_crop.jpg"
-        images = [(full_name, full), (crop_name, crop)]
-        plate_image_url = None
-        if plate is not None:
-            plate_name = f"{self.session_id}_{track_id}_plate.jpg"
-            images.append((plate_name, plate))
-            plate_image_url = f"/uploads/evidence/{plate_name}"
 
         EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
-        for name, image in images:
+        for name, image in ((full_name, full), (crop_name, crop)):
             success, jpeg = cv2.imencode(".jpg", image)
             if not success:
                 raise OSError(f"Khong ma hoa duoc anh: {name}")
@@ -658,11 +867,12 @@ class TrafficDetector:
             "timestampInVideo": round(t_sec, 2),
             "fullImageUrl": f"/uploads/evidence/{full_name}",
             "cropImageUrl": f"/uploads/evidence/{crop_name}",
-            "plateNumber": self.plates.read(plate) if plate is not None else UNKNOWN_PLATE,
+            "plateNumber": plate_number,
             "plateImageUrl": plate_image_url,
         }
         if speed_details is not None:
             event.update(speed_details)
+        self.track_events.setdefault(track_id, []).append(event)
         return event
 
 
@@ -708,7 +918,15 @@ def draw_track_ids(result):
 
     track_ids = boxes.id.int().cpu().tolist()
     coordinates = boxes.xyxy.int().cpu().tolist()
-    for (x1, y1, _, _), track_id in zip(coordinates, track_ids):
+    class_ids = boxes.cls.int().cpu().tolist()
+    for track_id, bbox, class_id in zip(track_ids, coordinates, class_ids):
+        raw_name = str(result.names.get(class_id, "")).strip().lower()
+        non_motorized_label = NON_MOTORIZED_LABELS.get(raw_name)
+        if non_motorized_label is not None:
+            draw_non_motorized_box(frame, bbox, track_id, non_motorized_label)
+            continue
+
+        x1, y1, _, _ = bbox
         draw_id(frame, f"ID {track_id}", x1, y1)
     return frame, track_ids
 
