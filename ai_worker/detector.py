@@ -23,9 +23,11 @@ try:
         VEHICLE_TYPES,
         VIOLATION_LABELS,
         WRONG_LANE,
+        WRONG_WAY,
         RedLightRule,
         SpeedingRule,
         WrongLaneRule,
+        WrongWayRule,
         normalize_vehicle_type,
     )
 except ImportError:
@@ -36,9 +38,11 @@ except ImportError:
         VEHICLE_TYPES,
         VIOLATION_LABELS,
         WRONG_LANE,
+        WRONG_WAY,
         RedLightRule,
         SpeedingRule,
         WrongLaneRule,
+        WrongWayRule,
         normalize_vehicle_type,
     )
 
@@ -89,6 +93,11 @@ def video_fps(fps):
 
 
 # Speed estimation
+
+def _enabled_speed_config(config):
+    settings = config.get("speedConfig")
+    return settings if isinstance(settings, dict) and settings.get("enabled") else None
+
 
 class SpeedEstimator:
     """Estimate speed by projecting tracked positions onto the road plane."""
@@ -526,34 +535,57 @@ def has_red_light_config(config):
 
 class TrafficDetector:
     def __init__(self, session_id, roi_config, device="cpu", model_path=MODEL_PATH,
-                 *, auto_speed=None, speed_limit_kmh=None, frame_shape=None):
+                 *, auto_speed=None, speed_limit_kmh=None, frame_shape=None,
+                 enable_wrong_lane=True, enable_wrong_way=True):
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id):
             raise ValueError("session_id chi gom chu, so, dau gach ngang hoac gach duoi.")
         self.session_id = session_id
         self.device = device
         self.plates = PlateRecognizer(PLATE_MODEL_PATH, device)
-        self.rule = WrongLaneRule(roi_config)
+        lane_config = roi_config if enable_wrong_lane else {}
+        self.rule = WrongLaneRule(lane_config)
         self.lane_overlays = prepare_lane_overlays(self.rule.lanes)
+
+        self.wrong_way_rule = None
+        wrong_way_config = roi_config.get("wrongWay") or {}
+        if enable_wrong_way and wrong_way_config.get("enabled", True):
+            rule = WrongWayRule.from_config(roi_config, frame_shape)
+            if rule.lanes:
+                self.wrong_way_rule = rule
 
         self.red_light = None
         if has_red_light_config(roi_config):
             self.red_light = RedLightRule.from_config(roi_config, frame_shape)
         self.light_model = None
 
+        speed_config = _enabled_speed_config(roi_config)
+        self._auto_speed_from_config = speed_config is not None
+        if speed_config is not None:
+            fallback_limit = 40.0 if speed_limit_kmh is None else speed_limit_kmh
+            speed_limit_kmh = float(speed_config.get("limit", speed_config.get("speedLimit", fallback_limit)))
+
         calibration = roi_config.get("speedCalibration")
-        self.speed = SpeedEstimator(calibration) if (auto_speed is None and calibration is not None) else None
+        self.speed = None
+        if auto_speed is None and speed_config is None and calibration is not None:
+            self.speed = SpeedEstimator(calibration)
         self.auto_speed = auto_speed
         self.speeding = None
         if speed_limit_kmh is not None:
-            if self.auto_speed is None and self.speed is None:
+            if self.auto_speed is None and self.speed is None and not self._auto_speed_from_config:
                 raise ValueError("Can bo uoc tinh toc do de kiem tra vuot toc do.")
             self.speeding = SpeedingRule(speed_limit_kmh)
 
+        self.violated_ids = {
+            WRONG_LANE: set(),
+            RED_LIGHT: self.red_light.violated_ids if self.red_light is not None else set(),
+            SPEEDING: self.speeding.violated_ids if self.speeding is not None else set(),
+            WRONG_WAY: self.wrong_way_rule.violated_ids if self.wrong_way_rule is not None else set(),
+        }
         self.label_positions = None
         if self.rule.sample_style is not None:
             self.label_positions = {
                 name: lane.get("labelPosition", polygon.mean(axis=0))
-                for (name, polygon, _), lane in zip(self.rule.lanes, roi_config.get("lanes") or [])
+                for (name, polygon, _), lane in zip(self.rule.lanes, lane_config.get("lanes") or [])
             }
         self.model = YOLO(str(model_path))
         # Cache bien so tot nhat theo track_id: {track_id: {"plateNumber": str, "conf": float, "plateImageUrl": str | None}}
@@ -633,6 +665,8 @@ class TrafficDetector:
         self.rule.prune_missing_tracks(visible_ids)
         if self.red_light is not None:
             self.red_light.prune_missing_tracks(visible_ids)
+        if self.wrong_way_rule is not None:
+            self.wrong_way_rule.prune_tracks(visible_ids)
         if self.speed is not None:
             self.speed.prune_missing_tracks(visible_ids)
         if self.auto_speed is not None:
@@ -646,6 +680,8 @@ class TrafficDetector:
 
     def process_frame(self, frame, frame_idx, fps):
         fps = video_fps(fps)
+        if self._auto_speed_from_config and self.auto_speed is None:
+            self.auto_speed = AutoSpeedEstimator(fps)
         result = self.model.track(
             frame, persist=True, tracker="bytetrack.yaml", device=self.device,
             save=False, show=False, verbose=False,
@@ -704,15 +740,16 @@ class TrafficDetector:
             lane_name, wrong, active = self.rule.observe_frame(
                 track_id, bbox, vehicle_type, frame_idx, fps, frame.shape
             )
-            if active and not self.rule.has_violation(track_id):
+            if active and track_id not in self.violated_ids[WRONG_LANE]:
                 violation = self._save_evidence(
                     frame, canvas, pixel_bbox, track_id, vehicle_type, frame_idx / fps,
                 )
                 if violation is not None:
                     self.rule.mark_violation(track_id)
+                    self.violated_ids[WRONG_LANE].add(track_id)
                     violations.append(violation)
 
-            if self.red_light is not None:
+            if self.red_light is not None and track_id not in self.violated_ids[RED_LIGHT]:
                 crossing = self.red_light.observe(track_id, bbox, frame_idx, fps)
                 if crossing is not None:
                     violation = self._save_evidence(
@@ -722,13 +759,25 @@ class TrafficDetector:
                         self.red_light.mark_violation(track_id)
                         violations.append(violation)
 
+            if self.wrong_way_rule is not None and track_id not in self.violated_ids[WRONG_WAY]:
+                left, top, right, bottom = bbox
+                center = ((left + right) * 0.5, (top + bottom) * 0.5)
+                is_wrong_way, _ = self.wrong_way_rule.check(track_id, center, mark_violation=False)
+                if is_wrong_way:
+                    violation = self._save_evidence(
+                        frame, canvas, pixel_bbox, track_id, vehicle_type, frame_idx / fps, WRONG_WAY,
+                    )
+                    if violation is not None:
+                        self.violated_ids[WRONG_WAY].add(track_id)
+                        violations.append(violation)
+
             x1, y1, x2, y2 = pixel_bbox
             label = vehicle_label(track_id, vehicle_type, lane_name)
             if self.label_positions is not None:
                 is_violating = active
                 color = (190, 190, 190) if lane_name is None or wrong else (65, 200, 85)
             else:
-                is_violating = self.rule.has_violation(track_id)
+                is_violating = track_id in self.violated_ids[WRONG_LANE]
                 color = (0, 255, 0)
                 if not self.rule.lanes and (self.red_light is not None or self.auto_speed is not None):
                     v_name = VEHICLE_LABELS.get(vehicle_type, "Khong ro loai")
@@ -752,13 +801,16 @@ class TrafficDetector:
 
             if is_violating:
                 label += f" | {VIOLATION_LABELS[WRONG_LANE]}"
-            if self.red_light is not None and track_id in self.red_light.violated_ids:
+            if track_id in self.violated_ids[RED_LIGHT]:
                 is_violating = True
                 label += f" | {VIOLATION_LABELS[RED_LIGHT]}"
+            if track_id in self.violated_ids[WRONG_WAY]:
+                is_violating = True
+                label += f" | {VIOLATION_LABELS[WRONG_WAY]}"
             if self.speeding is not None and self.speeding.observe(track_id, kmh, frame_idx, fps):
                 is_violating = True
                 label += f" | {VIOLATION_LABELS[SPEEDING]}"
-                if track_id not in self.speeding.violated_ids:
+                if track_id not in self.violated_ids[SPEEDING]:
                     details = {
                         "speedKmh": kmh,
                         "speedLimitKmh": self.speeding.limit_kmh,
@@ -1167,6 +1219,8 @@ def run_wrong_lane_demo(args):
             config = {}
 
         selected_rules = {rule.replace("_", "-") for rule in getattr(args, "rules", ["lane"])}
+        lane_selected = "all" in selected_rules or "lane" in selected_rules
+        wrong_way_selected = "all" in selected_rules or "wrong-way" in selected_rules
         speed_selected = "all" in selected_rules or "speed" in selected_rules
         speed_path = getattr(args, "speed_calibration", None)
         if speed_selected and speed_path is not None:
@@ -1176,38 +1230,49 @@ def run_wrong_lane_demo(args):
             config["speedCalibration"] = speed_config
 
         if "all" not in selected_rules:
-            if "lane" not in selected_rules:
+            if not lane_selected and not wrong_way_selected:
                 config.pop("lanes", None)
             if "red-light" not in selected_rules:
                 config.pop("redLight", None)
                 config.pop("stopLine", None)
         if not speed_selected:
             config.pop("speedCalibration", None)
+            config.pop("speedConfig", None)
 
         speed_limit_kmh = getattr(args, "speed_limit", None) if speed_selected else None
-        speeding_enabled = speed_limit_kmh is not None
         auto_speed = None
         if speed_selected and (
-            getattr(args, "auto_speed", False) or (speeding_enabled and "speedCalibration" not in config)
+            getattr(args, "auto_speed", False) or (speed_limit_kmh is not None and "speedCalibration" not in config)
         ):
             auto_speed = AutoSpeedEstimator(fps)
 
-        lane_enabled = bool(config.get("lanes"))
+        lane_enabled = lane_selected and bool(config.get("lanes"))
         red_light_enabled = has_red_light_config(config)
-        speed_enabled = auto_speed is not None or "speedCalibration" in config
-        if not (lane_enabled or red_light_enabled or speed_enabled):
-            raise ValueError("Cau hinh can co lan duong, den giao thong hoac vung do toc do.")
-
+        speed_enabled = (
+            auto_speed is not None or "speedCalibration" in config or _enabled_speed_config(config) is not None
+        )
         detector = TrafficDetector(
             f"demo_{uuid4().hex[:12]}", config, device=args.device,
             auto_speed=auto_speed, speed_limit_kmh=speed_limit_kmh, frame_shape=frame.shape,
+            enable_wrong_lane=lane_selected, enable_wrong_way=wrong_way_selected,
         )
-        mode = "red_light" if red_light_enabled else "wrong_lane"
+        wrong_way_enabled = detector.wrong_way_rule is not None
+        if not (lane_enabled or red_light_enabled or wrong_way_enabled or speed_enabled):
+            raise ValueError("Cau hinh can co lan duong, den giao thong, huong di hoac vung do toc do.")
+
+        speeding_enabled = detector.speeding is not None
+        modes = []
+        if red_light_enabled:
+            modes.append("red_light")
+        elif lane_enabled:
+            modes.append("wrong_lane")
+        if wrong_way_enabled:
+            modes.append("wrong_way")
         if speeding_enabled:
-            mode = f"{mode}_speeding" if red_light_enabled or lane_enabled else "speeding"
+            modes.append("speeding")
         elif speed_enabled:
-            speed_mode = "speed_auto" if auto_speed is not None else "speed"
-            mode = f"{mode}_{speed_mode}" if red_light_enabled or lane_enabled else speed_mode
+            modes.append("speed_auto" if auto_speed is not None else "speed")
+        mode = "_".join(modes)
 
         output = RUNS_DIR / f"ai2_{mode}" / f"{args.video.stem}_{mode}.mp4"
         writer = create_writer(output, fps, frame)
@@ -1251,8 +1316,8 @@ def run_wrong_lane_demo(args):
     finally:
         temp_path.unlink(missing_ok=True)
 
-    if red_light_enabled or lane_enabled:
-        summary = "Tong so loi" if red_light_enabled or speeding_enabled else "Tong so loi sai lan"
+    if red_light_enabled or lane_enabled or wrong_way_enabled:
+        summary = "Tong so loi" if red_light_enabled or wrong_way_enabled or speeding_enabled else "Tong so loi sai lan"
         print(f"{summary}: {len(recorded_violations)}")
     if speeding_enabled:
         total_speeding = sum(event["violationType"] == SPEEDING for event in recorded_violations)
@@ -1284,10 +1349,10 @@ def main():
     parser.add_argument("--seconds", type=float, help="Gioi han so giay video de chay thu.")
     parser.add_argument(
         "--rules",
-        choices=("all", "lane", "red-light", "red_light", "speed"),
+        choices=("all", "lane", "red-light", "red_light", "wrong-way", "wrong_way", "speed"),
         nargs="+",
         default=["lane"],
-        help="Chon luat tu file --roi (mac dinh: lane, VD: --rules red_light, --rules lane speed).",
+        help="Chon luat tu file --roi (mac dinh: lane, VD: --rules wrong_way, --rules lane speed).",
     )
     args = parser.parse_args()
 

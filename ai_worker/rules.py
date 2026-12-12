@@ -1,4 +1,4 @@
-"""Traffic violation detection rules: wrong lane, red light, and speeding."""
+"""Traffic violation rules for lane use, travel direction, red lights, and speed."""
 
 from collections import deque
 import math
@@ -9,6 +9,7 @@ import numpy as np
 
 VEHICLE_TYPES = ("motorbike", "car", "truck", "bus")
 WRONG_LANE = "WRONG_LANE"
+WRONG_WAY = "WRONG_WAY"
 RED_LIGHT = "RED_LIGHT"
 SPEEDING = "SPEEDING"
 
@@ -29,6 +30,7 @@ VEHICLE_LABELS = {
 
 VIOLATION_LABELS = {
     WRONG_LANE: "SAI LAN",
+    WRONG_WAY: "DI NGUOC CHIEU",
     RED_LIGHT: "VUOT DEN DO",
     SPEEDING: "VUOT TOC DO",
 }
@@ -143,6 +145,130 @@ class WrongLaneRule:
             self.last_seen.pop(track_id, None)
             self.track_history.pop(track_id, None)
             self.wrong_streak.pop(track_id, None)
+
+
+class WrongWayRule:
+    def __init__(self, lanes=None, angle_threshold_deg=130.0, min_step_px=8.0,
+                 confirm_frames=2, *, frame_shape=None):
+        self.lanes = []
+        for index, lane in enumerate(lanes or ()):
+            direction = self._parse_direction_vector(lane.get("directionVector"), frame_shape)
+            if direction is None:
+                continue
+            polygon = lane.get("polygon")
+            if polygon is not None:
+                polygon = np.asarray(polygon, dtype=np.float32)
+                if (polygon.ndim != 2 or polygon.shape[1] != 2 or len(polygon) < 3
+                        or not np.isfinite(polygon).all() or cv2.contourArea(polygon) <= 0):
+                    continue
+                if frame_shape is not None and np.all((0 <= polygon) & (polygon <= 1)):
+                    height, width = frame_shape[:2]
+                    polygon = polygon * np.array((width, height), dtype=np.float32)
+            self.lanes.append({
+                "id": lane.get("id", f"lane_{index}"),
+                "polygon": polygon,
+                "directionVector": direction,
+            })
+
+        self.angle_threshold_deg = float(angle_threshold_deg)
+        self.min_step_px = float(min_step_px)
+        self.confirm_frames = max(1, int(confirm_frames))
+        self.prev_centers = {}
+        self.wrong_way_streaks = {}
+        self.violated_ids = set()
+
+    @classmethod
+    def from_config(cls, config: dict, frame_shape=None):
+        """Doc huong rieng cua tung lan hoac huong mac dinh tu cau hinh."""
+        settings = config.get("wrongWay") or {}
+        raw_lanes = config.get("lanes") or settings.get("lanes") or ()
+        default_dir = cls._parse_direction_vector(
+            settings.get("directionVector") or config.get("directionVector"), frame_shape,
+        )
+        lanes = [
+            {
+                "id": lane.get("id", f"lane_{index}"),
+                "polygon": lane.get("polygon") or lane.get("points"),
+                "directionVector": cls._parse_direction_vector(lane.get("directionVector"), frame_shape) or default_dir,
+            }
+            for index, lane in enumerate(raw_lanes)
+        ]
+        rule = cls(lanes, angle_threshold_deg=settings.get("angleThreshold", 130.0), frame_shape=frame_shape)
+        if not rule.lanes and default_dir is not None:
+            rule.lanes.append({"id": "default_lane", "polygon": None, "directionVector": default_dir})
+        return rule
+
+    @staticmethod
+    def _parse_direction_vector(vector, frame_shape):
+        if vector is None:
+            return None
+        try:
+            coordinates = np.asarray(vector, dtype=float)
+        except (TypeError, ValueError):
+            return None
+        if coordinates.shape == (2, 2):
+            # FE luu mui ten duoi dang [diem_dau, diem_cuoi].
+            normalized = np.all((0 <= coordinates) & (coordinates <= 1))
+            coordinates = coordinates[1] - coordinates[0]
+            if frame_shape is not None and normalized:
+                height, width = frame_shape[:2]
+                coordinates *= (width, height)
+        if coordinates.shape != (2,) or not np.isfinite(coordinates).all() or not coordinates.any():
+            return None
+        return tuple(float(value) for value in coordinates)
+
+    def _match_direction_vector(self, center):
+        default_dir = None
+        for lane in self.lanes:
+            polygon = lane["polygon"]
+            if polygon is None:
+                if default_dir is None:
+                    default_dir = lane["directionVector"]
+            elif cv2.pointPolygonTest(polygon, center, False) >= 0:
+                return lane["directionVector"]
+        return default_dir
+
+    @staticmethod
+    def compute_angle_deg(move_vec, dir_vec) -> float | None:
+        mx, my = map(float, move_vec)
+        dx, dy = map(float, dir_vec)
+        norm_m, norm_d = math.hypot(mx, my), math.hypot(dx, dy)
+        if not (0 < norm_m < math.inf and 0 < norm_d < math.inf):
+            return None
+        cosine = (mx / norm_m) * (dx / norm_d) + (my / norm_m) * (dy / norm_d)
+        return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+
+    def check(self, track_id: int, center, *, mark_violation=True) -> tuple[bool, float | None]:
+        """Tra ve (co_vi_pham, goc_lech), co the doi luu bang chung truoc khi danh dau."""
+        if not self.lanes or track_id in self.violated_ids:
+            return False, None
+
+        cx, cy = float(center[0]), float(center[1])
+        previous = self.prev_centers.setdefault(track_id, (cx, cy))
+        move_vec = (cx - previous[0], cy - previous[1])
+        if math.hypot(*move_vec) < self.min_step_px:
+            # Giu moc cu de cac buoc nho co the tich luy du quang duong.
+            return False, None
+        self.prev_centers[track_id] = (cx, cy)
+
+        direction = self._match_direction_vector((cx, cy))
+        angle = self.compute_angle_deg(move_vec, direction) if direction is not None else None
+        if angle is None or angle <= self.angle_threshold_deg:
+            self.wrong_way_streaks.pop(track_id, None)
+            return False, round(angle, 1) if angle is not None else None
+
+        streak = self.wrong_way_streaks.get(track_id, 0) + 1
+        self.wrong_way_streaks[track_id] = streak
+        if streak >= self.confirm_frames:
+            if mark_violation:
+                self.violated_ids.add(track_id)
+            return True, round(angle, 1)
+        return False, round(angle, 1)
+
+    def prune_tracks(self, visible_ids: set):
+        for track_id in self.prev_centers.keys() - visible_ids:
+            self.prev_centers.pop(track_id, None)
+            self.wrong_way_streaks.pop(track_id, None)
 
 
 class RedLightRule:
