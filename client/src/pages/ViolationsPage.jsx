@@ -10,6 +10,13 @@ const vehicleLabels = {
   bus: 'Xe buýt',
 }
 
+const vehicleStyles = {
+  motorbike: 'tv-vehicle-badge--motorbike',
+  car: 'tv-vehicle-badge--car',
+  truck: 'tv-vehicle-badge--truck',
+  bus: 'tv-vehicle-badge--bus',
+}
+
 const violationLabels = {
   RED_LIGHT: 'Vượt đèn đỏ',
   WRONG_LANE: 'Đi sai làn',
@@ -18,10 +25,10 @@ const violationLabels = {
 }
 
 const violationStyles = {
-  RED_LIGHT: 'border-red-400/25 bg-red-400/[0.10] text-red-200',
-  WRONG_LANE: 'border-orange-400/25 bg-orange-400/[0.10] text-orange-200',
-  WRONG_WAY: 'border-purple-400/25 bg-purple-400/[0.10] text-purple-200',
-  SPEEDING: 'border-yellow-400/25 bg-yellow-400/[0.10] text-yellow-200',
+  RED_LIGHT: 'tv-violation-badge--red-light',
+  WRONG_LANE: 'tv-violation-badge--wrong-lane',
+  WRONG_WAY: 'tv-violation-badge--wrong-way',
+  SPEEDING: 'tv-violation-badge--speeding',
 }
 
 function ViolationsPage() {
@@ -33,6 +40,7 @@ function ViolationsPage() {
   const [vehicleType, setVehicleType] = useState('')
   const [violationType, setViolationType] = useState('')
   const [selected, setSelected] = useState(null)
+  const sessionId = searchParams.get('sessionId') || ''
 
   useEffect(() => {
     let active = true
@@ -40,9 +48,7 @@ function ViolationsPage() {
       setLoading(true)
       setError('')
       try {
-        const data = await getViolations({
-          sessionId: searchParams.get('sessionId') || '',
-        })
+        const data = await getViolations({ sessionId })
         if (active) setItems(data)
       } catch (requestError) {
         if (active) setError(requestError.message || 'Không thể tải danh sách vi phạm.')
@@ -52,7 +58,7 @@ function ViolationsPage() {
     }
     load()
     return () => { active = false }
-  }, [searchParams])
+  }, [sessionId])
 
   const filtered = useMemo(() => items.filter((item) => {
     if (vehicleType && item.vehicleType !== vehicleType) return false
@@ -74,97 +80,116 @@ function ViolationsPage() {
   }
 
   return (
-    <div className="space-y-5">
-      <section className="rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#101d31] to-[#0b1422] p-5 sm:p-7">
-        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-blue-300">Phân tích sự kiện</p>
-            <h2 className="mt-2 text-2xl font-semibold text-white">Lịch sử vi phạm</h2>
-            {searchParams.get('sessionId') && (
-              <p className="mt-2 text-xs text-slate-500">Phiên: {searchParams.get('sessionId')}</p>
-            )}
-          </div>
-          {isMockMode && (
-            <span className="w-fit rounded-full border border-amber-300/20 bg-amber-300/[0.08] px-3 py-1.5 text-xs text-amber-200">
-              Dữ liệu mô phỏng
-            </span>
-          )}
+    <div className="tv-management-page tv-violations-page">
+      <header className="tv-management-heading">
+        <div>
+          <p className="tv-management-kicker">Sự kiện giao thông</p>
+          <h2 className="tv-management-title">Lịch sử vi phạm</h2>
+          <p className="tv-management-description">
+            Tra cứu phương tiện và bằng chứng theo từng sự kiện.
+          </p>
         </div>
-      </section>
+        <div className="tv-management-heading__meta">
+          {sessionId && <span className="tv-context-chip">Phiên {sessionId}</span>}
+          {isMockMode && <span className="tv-mode-badge">Dữ liệu mô phỏng</span>}
+        </div>
+      </header>
 
-      <section className="grid gap-3 rounded-2xl border border-white/[0.07] bg-[#0c1523] p-4 md:grid-cols-[minmax(180px,1fr)_180px_180px_auto] md:items-end">
-        <label className="text-xs text-slate-400">
-          Tìm kiếm
-          <div className="relative mt-1.5">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" size={15} />
+      <section aria-label="Bộ lọc vi phạm" className="tv-filter-panel">
+        <label className="tv-filter-field tv-filter-field--search">
+          <span>Tìm kiếm</span>
+          <span className="tv-filter-input-wrap">
+            <Search aria-hidden="true" size={16} />
             <input
-              className="h-10 w-full rounded-xl border border-slate-700/80 bg-[#08111e] pl-9 pr-3 text-sm text-white outline-none focus:border-blue-400/70"
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Track, session..."
+              placeholder="Mã phương tiện, phiên hoặc loại vi phạm"
               value={search}
             />
-          </div>
+          </span>
         </label>
-        <FilterSelect label="Loại phương tiện" value={vehicleType} onChange={setVehicleType} options={[
-          ['motorbike', 'Xe máy'],
-          ['car', 'Ô tô'],
-          ['truck', 'Xe tải'],
-          ['bus', 'Xe buýt'],
-        ]} />
-        <FilterSelect label="Loại vi phạm" value={violationType} onChange={setViolationType} options={[
-          ['RED_LIGHT', 'Vượt đèn đỏ'],
-          ['WRONG_LANE', 'Đi sai làn'],
-          ['WRONG_WAY', 'Đi ngược chiều'],
-          ['SPEEDING', 'Chạy quá tốc độ'],
-        ]} />
-        <button
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-white/[0.08] px-3 text-xs text-slate-400 transition hover:text-slate-200"
-          onClick={clearFilters}
-          type="button"
-        >
-          <RotateCcw size={14} />
-          Xóa bộ lọc
+        <FilterSelect
+          label="Phương tiện"
+          value={vehicleType}
+          onChange={setVehicleType}
+          options={[
+            ['motorbike', 'Xe máy'],
+            ['car', 'Ô tô'],
+            ['truck', 'Xe tải'],
+            ['bus', 'Xe buýt'],
+          ]}
+        />
+        <FilterSelect
+          label="Loại vi phạm"
+          value={violationType}
+          onChange={setViolationType}
+          options={[
+            ['RED_LIGHT', 'Vượt đèn đỏ'],
+            ['WRONG_LANE', 'Đi sai làn'],
+            ['WRONG_WAY', 'Đi ngược chiều'],
+            ['SPEEDING', 'Chạy quá tốc độ'],
+          ]}
+        />
+        <button className="tv-filter-clear" onClick={clearFilters} type="button">
+          <RotateCcw aria-hidden="true" size={15} />
+          <span>Xóa bộ lọc</span>
         </button>
       </section>
 
       {error && (
-        <div className="rounded-xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm text-rose-200" role="alert">
-          {error}
+        <div className="tv-state-error-panel" role="alert">
+          <span className="tv-state-error-panel__mark" aria-hidden="true">!</span>
+          <div>
+            <h3>Không thể tải lịch sử vi phạm</h3>
+            <p>{error}</p>
+          </div>
         </div>
       )}
 
       {loading ? (
-        <div className="h-64 animate-pulse rounded-2xl border border-white/[0.06] bg-white/[0.025]" />
-      ) : filtered.length === 0 ? (
-        <EmptyState />
+        <LoadingTable />
+      ) : error ? null : filtered.length === 0 ? (
+        <EmptyState hasUnfilteredItems={items.length > 0} />
       ) : (
-        <section className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#0c1523]">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left">
-              <thead className="border-b border-white/[0.07] text-[11px] uppercase tracking-[0.12em] text-slate-500">
+        <section className="tv-violation-table-panel">
+          <header className="tv-table-panel-heading">
+            <div>
+              <h3>Các sự kiện đã ghi nhận</h3>
+              <p>{filtered.length === items.length ? `${items.length} sự kiện` : `${filtered.length} / ${items.length} sự kiện`}</p>
+            </div>
+            {sessionId && <span className="tv-context-chip">Đang lọc theo phiên</span>}
+          </header>
+          <div className="tv-violation-table-scroll">
+            <table className="tv-violation-table">
+              <thead>
                 <tr>
-                  {['STT', 'Track ID', 'Loại phương tiện', 'Loại vi phạm', 'Thời điểm', 'Session ID', 'Thao tác'].map((column) => (
-                    <th className="px-4 py-3 font-medium" key={column}>{column}</th>
-                  ))}
+                  <th scope="col">#</th>
+                  <th scope="col">Mã phương tiện</th>
+                  <th scope="col">Loại xe</th>
+                  <th scope="col">Vi phạm</th>
+                  <th scope="col">Thời điểm</th>
+                  <th scope="col">Mã phiên</th>
+                  <th scope="col"><span className="tv-sr-only">Thao tác</span></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.05]">
+              <tbody>
                 {filtered.map((item, index) => (
-                  <tr className="text-sm text-slate-300 transition hover:bg-white/[0.025]" key={`${item.trackId}-${item.sessionId}-${index}`}>
-                    <td className="px-4 py-3 text-slate-500">{index + 1}</td>
-                    <td className="px-4 py-3 font-medium text-slate-200">{item.trackId || 'Không rõ'}</td>
-                    <td className="px-4 py-3">{vehicleLabels[item.vehicleType] || item.vehicleType || 'Khác'}</td>
-                    <td className="px-4 py-3"><ViolationBadge type={item.violationType} /></td>
-                    <td className="px-4 py-3">{Number.isFinite(Number(item.timestampInVideo)) ? `${Number(item.timestampInVideo).toFixed(1)} giây` : 'Không rõ'}</td>
-                    <td className="max-w-40 truncate px-4 py-3 text-xs text-slate-500" title={item.sessionId}>{item.sessionId}</td>
-                    <td className="px-4 py-3">
+                  <tr key={`${item.trackId}-${item.sessionId}-${index}`}>
+                    <td className="tv-violation-table__index">{index + 1}</td>
+                    <td className="tv-violation-table__track">{item.trackId || 'Không rõ'}</td>
+                    <td><VehicleBadge type={item.vehicleType} /></td>
+                    <td><ViolationBadge type={item.violationType} /></td>
+                    <td className="tv-violation-table__timestamp">
+                      {Number.isFinite(Number(item.timestampInVideo)) ? `${Number(item.timestampInVideo).toFixed(1)} giây` : 'Không rõ'}
+                    </td>
+                    <td className="tv-violation-table__session" title={item.sessionId}>{item.sessionId || 'Không rõ'}</td>
+                    <td>
                       <button
-                        className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] px-3 py-2 text-xs text-slate-300 transition hover:border-blue-400/20 hover:text-blue-200"
+                        className="tv-evidence-button"
                         onClick={() => setSelected(item)}
                         type="button"
                       >
-                        <Eye size={14} />
-                        Xem bằng chứng
+                        <Eye aria-hidden="true" size={15} />
+                        <span>Xem bằng chứng</span>
                       </button>
                     </td>
                   </tr>
@@ -182,13 +207,9 @@ function ViolationsPage() {
 
 function FilterSelect({ label, value, onChange, options }) {
   return (
-    <label className="text-xs text-slate-400">
-      {label}
-      <select
-        className="mt-1.5 h-10 w-full rounded-xl border border-slate-700/80 bg-[#08111e] px-3 text-sm text-slate-300 outline-none focus:border-blue-400/70"
-        onChange={(event) => onChange(event.target.value)}
-        value={value}
-      >
+    <label className="tv-filter-field">
+      <span>{label}</span>
+      <select onChange={(event) => onChange(event.target.value)} value={value}>
         <option value="">Tất cả</option>
         {options.map(([optionValue, labelText]) => (
           <option key={optionValue} value={optionValue}>{labelText}</option>
@@ -198,13 +219,14 @@ function FilterSelect({ label, value, onChange, options }) {
   )
 }
 
+function VehicleBadge({ type }) {
+  const label = vehicleLabels[type] || type || 'Không rõ'
+  return <span className={`tv-vehicle-badge ${vehicleStyles[type] || ''}`}>{label}</span>
+}
+
 function ViolationBadge({ type }) {
   const label = violationLabels[type] || 'Vi phạm khác'
-  return (
-    <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-medium ${violationStyles[type] || 'border-slate-400/20 bg-slate-400/[0.08] text-slate-300'}`}>
-      {label}
-    </span>
-  )
+  return <span className={`tv-violation-badge ${violationStyles[type] || 'tv-violation-badge--other'}`}>{label}</span>
 }
 
 function EvidenceModal({ item, onClose }) {
@@ -214,27 +236,35 @@ function EvidenceModal({ item, onClose }) {
   const [cropError, setCropError] = useState(false)
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-3 sm:p-6" role="dialog" aria-modal="true">
-      <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#0d1726] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-4">
+    <div className="tv-dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="evidence-dialog-title">
+      <div className="tv-evidence-dialog">
+        <header className="tv-evidence-dialog__header">
           <div>
-            <h3 className="text-base font-semibold text-white">Bằng chứng vi phạm</h3>
-            <p className="mt-1 text-xs text-slate-500">Track {item.trackId || 'Không rõ'}</p>
+            <p className="tv-management-kicker">Bằng chứng sự kiện</p>
+            <h3 id="evidence-dialog-title">Phương tiện {item.trackId || 'không rõ'}</h3>
           </div>
-          <button aria-label="Đóng" className="rounded-lg p-2 text-slate-400 hover:bg-white/[0.05]" onClick={onClose} type="button">
-            <X size={18} />
+          <button aria-label="Đóng" className="tv-icon-button" onClick={onClose} type="button">
+            <X aria-hidden="true" size={19} />
           </button>
+        </header>
+        <div className="tv-evidence-dialog__images">
+          <EvidenceImage
+            label="Ảnh toàn cảnh"
+            src={fullError ? '/mock/evidence-placeholder.svg' : fullUrl}
+            onError={() => setFullError(true)}
+          />
+          <EvidenceImage
+            label="Ảnh cắt phương tiện"
+            src={cropError ? '/mock/evidence-placeholder.svg' : cropUrl}
+            onError={() => setCropError(true)}
+          />
         </div>
-        <div className="grid gap-4 p-4 md:grid-cols-2">
-          <EvidenceImage label="Ảnh toàn cảnh" src={fullError ? '/mock/evidence-placeholder.svg' : fullUrl} onError={() => setFullError(true)} />
-          <EvidenceImage label="Ảnh cắt phương tiện" src={cropError ? '/mock/evidence-placeholder.svg' : cropUrl} onError={() => setCropError(true)} />
-        </div>
-        <div className="grid gap-3 border-t border-white/[0.07] p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <section aria-label="Thông tin vi phạm" className="tv-evidence-details">
           <Info label="Loại vi phạm"><ViolationBadge type={item.violationType} /></Info>
-          <Info label="Phương tiện" value={vehicleLabels[item.vehicleType] || item.vehicleType || 'Không rõ'} />
+          <Info label="Phương tiện"><VehicleBadge type={item.vehicleType} /></Info>
           <Info label="Thời điểm" value={Number.isFinite(Number(item.timestampInVideo)) ? `${Number(item.timestampInVideo).toFixed(1)} giây` : 'Không rõ'} />
-          <Info label="Session" value={item.sessionId || 'Không rõ'} />
-        </div>
+          <Info label="Mã phiên" value={item.sessionId || 'Không rõ'} />
+        </section>
       </div>
     </div>
   )
@@ -242,20 +272,15 @@ function EvidenceModal({ item, onClose }) {
 
 function EvidenceImage({ label, src, onError }) {
   return (
-    <figure>
-      <figcaption className="mb-2 text-xs font-medium text-slate-400">{label}</figcaption>
+    <figure className="tv-evidence-media">
+      <figcaption>{label}</figcaption>
       <button
-        className="block h-56 w-full overflow-hidden rounded-xl border border-white/[0.07] bg-black"
+        aria-label={`Mở ${label} kích thước đầy đủ`}
+        className="tv-evidence-media__image"
         onClick={() => window.open(src, '_blank', 'noopener,noreferrer')}
-        title="Mở ảnh lớn"
         type="button"
       >
-        <img
-          alt={label}
-          className="h-full w-full object-contain"
-          onError={onError}
-          src={src}
-        />
+        <img alt={label} onError={onError} src={src} />
       </button>
     </figure>
   )
@@ -269,19 +294,34 @@ function getEvidenceUrl(path) {
 
 function Info({ label, value, children }) {
   return (
-    <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] p-3">
-      <p className="text-[11px] text-slate-500">{label}</p>
-      <div className="mt-2 text-xs text-slate-300">{children || value}</div>
+    <div className="tv-evidence-details__item">
+      <p>{label}</p>
+      <div>{children || value}</div>
     </div>
   )
 }
 
-function EmptyState() {
+function LoadingTable() {
   return (
-    <div className="flex h-64 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/70 bg-white/[0.015] text-center">
-      <ImageOff className="text-slate-600" size={28} />
-      <p className="mt-3 text-sm font-medium text-slate-300">Không có vi phạm</p>
-      <p className="mt-1 text-xs text-slate-500">Thử thay đổi bộ lọc hoặc tìm kiếm.</p>
+    <section className="tv-violation-table-panel" aria-label="Đang tải vi phạm" role="status">
+      <div className="tv-loading-row" />
+      <div className="tv-loading-row" />
+      <div className="tv-loading-row" />
+      <div className="tv-loading-row" />
+    </section>
+  )
+}
+
+function EmptyState({ hasUnfilteredItems }) {
+  return (
+    <div className="tv-empty-state">
+      <span className="tv-empty-state__icon"><ImageOff aria-hidden="true" size={22} /></span>
+      <h3>{hasUnfilteredItems ? 'Không tìm thấy vi phạm phù hợp' : 'Chưa có vi phạm'}</h3>
+      <p>
+        {hasUnfilteredItems
+          ? 'Thử thay đổi từ khóa hoặc bộ lọc để xem thêm sự kiện.'
+          : 'Chưa có sự kiện vi phạm nào được ghi nhận trong phạm vi này.'}
+      </p>
     </div>
   )
 }

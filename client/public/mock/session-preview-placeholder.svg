@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" fill="none">
+  <title>Minh họa giao lộ khi chưa có ảnh xem trước</title>
+  <defs>
+    <linearGradient id="surface" x1="30" y1="26" x2="608" y2="340" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14252B"/>
+      <stop offset="1" stop-color="#091116"/>
+    </linearGradient>
+    <linearGradient id="road" x1="106" y1="32" x2="484" y2="304" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#263A40"/>
+      <stop offset="1" stop-color="#17272D"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" stroke="#88BDB2" stroke-opacity=".045"/>
+    </pattern>
+    <linearGradient id="caption" x1="36" y1="244" x2="427" y2="334" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B151A" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#0B151A" stop-opacity=".34"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#surface)" d="M0 0h640v360H0z"/>
+  <path fill="url(#grid)" d="M0 0h640v360H0z"/>
+  <path d="M456-46 266 406M526-46 336 406M-54 157h748M-54 229h748" stroke="url(#road)" stroke-width="92"/>
+  <path d="M421-28 231 424M491-28 301 424M-40 111h720M-40 203h720M-40 249h720M-40 341h720" stroke="#7BA99F" stroke-opacity=".28" stroke-width="1.5"/>
+  <path d="M456-34 266 418M-38 203h716" stroke="#C9AE74" stroke-dasharray="8 12" stroke-linecap="round" stroke-opacity=".65" stroke-width="2"/>
+  <path d="M352 116v37m14-37v37m14-37v37m14-37v37m14-37v37m14-37v37m14-37v37" stroke="#D8E0D9" stroke-linecap="round" stroke-opacity=".48" stroke-width="5"/>
+  <path d="M40 232h560v92H40z" fill="url(#caption)"/>
+  <path d="M40 232h36" stroke="#78C7B6" stroke-width="2"/>
+  <text x="58" y="278" fill="#EAF1F2" font-family="Inter,Segoe UI,sans-serif" font-size="18" font-weight="600">Chưa có ảnh xem trước</text>
+  <text x="58" y="301" fill="#A3B1B6" font-family="Inter,Segoe UI,sans-serif" font-size="12">Ảnh xem trước không khả dụng.</text>
+</svg>

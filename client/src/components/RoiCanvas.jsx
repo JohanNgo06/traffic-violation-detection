@@ -6,6 +6,7 @@ import {
   MoveRight,
   Pentagon,
   RotateCcw,
+  TrafficCone,
   Trash2,
   X,
 } from 'lucide-react'
@@ -232,6 +233,7 @@ function RoiCanvas({ session, onConfigChange }) {
 
   function handleMouseUp(event) {
     if (tool !== 'direction' || !dragRef.current) return
+    const start = dragRef.current.start
     const end = getOriginalPoint(event)
     const laneIndex = selectedLaneIndex >= 0 && selectedLaneIndex < config.lanes.length
       ? selectedLaneIndex
@@ -240,7 +242,7 @@ function RoiCanvas({ session, onConfigChange }) {
       ...current,
       lanes: current.lanes.map((lane, index) =>
         index === laneIndex
-          ? { ...lane, directionVector: [dragRef.current.start, end] }
+          ? { ...lane, directionVector: [start, end] }
           : lane,
       ),
     }))
@@ -344,156 +346,197 @@ function RoiCanvas({ session, onConfigChange }) {
   ]
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap gap-2">
-        {tools.map(({ id, label, icon: Icon }) => (
+    <div className="tv-roi-tool">
+      <div className="tv-roi-toolbar">
+        <div aria-label="Công cụ vẽ ROI" className="tv-roi-tool-group" role="group">
+          {tools.map(({ id, label, icon: Icon }) => (
+            <button
+              aria-pressed={tool === id}
+              className="tv-roi-tool-button"
+              data-tool={id}
+              key={id}
+              onClick={() => {
+                setTool(id)
+                setDraftPolygon([])
+                setDraftStopLine([])
+                setDirectionPreview(null)
+              }}
+              type="button"
+            >
+              <Icon aria-hidden="true" size={17} />
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="tv-roi-toolbar__actions">
+          <button className="tv-roi-action tv-roi-action--demo" onClick={demoPreset} type="button">
+            <ArrowRight aria-hidden="true" size={16} />
+            Demo Preset
+          </button>
           <button
-            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${tool === id ? 'border-blue-400/40 bg-blue-500/15 text-blue-200' : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:border-blue-400/20 hover:text-slate-200'}`}
-            key={id}
+            className="tv-roi-action tv-roi-action--reset"
             onClick={() => {
-              setTool(id)
+              updateConfig(emptyConfig())
               setDraftPolygon([])
               setDraftStopLine([])
               setDirectionPreview(null)
             }}
             type="button"
           >
-            <Icon size={16} />
-            {label}
+            <RotateCcw aria-hidden="true" size={16} />
+            Xóa cấu hình
           </button>
-        ))}
-        <button
-          className="ml-auto inline-flex items-center gap-2 rounded-xl border border-amber-300/15 bg-amber-300/[0.06] px-3 py-2 text-xs font-medium text-amber-200 transition hover:bg-amber-300/[0.10]"
-          onClick={demoPreset}
-          type="button"
-        >
-          <ArrowRight size={16} />
-          Demo Preset
-        </button>
-        <button
-          className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] px-3 py-2 text-xs font-medium text-slate-400 transition hover:border-rose-400/20 hover:text-rose-200"
-          onClick={() => {
-            updateConfig(emptyConfig())
-            setDraftPolygon([])
-            setDraftStopLine([])
-            setDirectionPreview(null)
-          }}
-          type="button"
-        >
-          <RotateCcw size={16} />
-          Xóa cấu hình
-        </button>
+        </div>
       </div>
 
-      <div className="relative w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-black" style={{ aspectRatio: `${width}/${height}` }}>
-        {imageUrl ? (
-          <img
-            alt="Khung hình đầu tiên của video"
-            className="absolute inset-0 h-full w-full object-fill"
-            draggable="false"
-            src={imageUrl}
-          />
-        ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">Không có ảnh nền</div>
-        )}
-        <canvas
-          className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
-          onClick={handleCanvasClick}
-          onDoubleClick={handleDoubleClick}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          ref={canvasRef}
-        />
-      </div>
+      <div className="tv-roi-workspace">
+        <div className="tv-roi-stage">
+          <div className="tv-roi-canvas-frame relative w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-black" style={{ aspectRatio: `${width}/${height}` }}>
+            {imageUrl ? (
+              <img
+                alt="Khung hình đầu tiên của video"
+                className="absolute inset-0 h-full w-full object-fill"
+                draggable="false"
+                src={imageUrl}
+              />
+            ) : (
+              <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">Không có ảnh nền</div>
+            )}
+            <canvas
+              className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
+              onClick={handleCanvasClick}
+              onDoubleClick={handleDoubleClick}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              ref={canvasRef}
+            />
+          </div>
 
-      <p className="text-xs text-slate-500">
-        Công cụ hiện tại: <span className="font-medium text-slate-300">{tools.find((item) => item.id === tool)?.label}</span>
-        {tool === 'lane' && ' — Click để thêm điểm, double-click để hoàn thành.'}
-        {tool === 'speed' && ' — Double-click để hoàn thành vùng đo tốc độ.'}
-        {tool === 'stopLine' && ' — Click hai điểm để tạo vạch dừng.'}
-        {tool === 'direction' && ' — Chọn làn bên dưới, giữ chuột và kéo mũi tên.'}
-      </p>
+          <p className="tv-roi-instructions">
+            <span>Công cụ hiện tại</span>
+            <strong>{tools.find((item) => item.id === tool)?.label}</strong>
+            {tool === 'lane' && 'Click để thêm điểm, double-click để hoàn thành vùng làn.'}
+            {tool === 'speed' && 'Double-click để hoàn thành vùng đo tốc độ.'}
+            {tool === 'stopLine' && 'Click hai điểm trên khung hình để tạo vạch dừng.'}
+            {tool === 'direction' && 'Chọn làn bên dưới, giữ chuột và kéo để đặt hướng đi.'}
+          </p>
+        </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <section className="rounded-2xl border border-white/[0.07] bg-[#0c1523] p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">Khoảng thời gian đèn đỏ</h3>
-          <div className="flex flex-wrap items-end gap-2">
-            <NumberInput label="Bắt đầu (giây)" value={intervalStart} onChange={setIntervalStart} />
-            <NumberInput label="Kết thúc (giây)" value={intervalEnd} onChange={setIntervalEnd} />
-            <button
-              className="h-[42px] rounded-xl bg-blue-500 px-4 text-xs font-semibold text-white transition hover:bg-blue-400"
-              onClick={addInterval}
-              type="button"
+        <aside aria-label="Cấu hình vùng giám sát" className="tv-roi-inspector">
+          <section className="tv-roi-panel tv-roi-stop-panel">
+            <div className="tv-roi-panel__heading">
+              <span className="tv-roi-panel__icon tv-roi-panel__icon--stop"><Minus aria-hidden="true" size={16} /></span>
+              <div>
+                <h3>Vạch dừng</h3>
+                <p>Đường tham chiếu tại giao lộ</p>
+              </div>
+            </div>
+            <div
+              aria-live="polite"
+              className={`tv-roi-setup-state${config.stopLine.length === 2 ? ' is-set' : ''}`}
             >
-              Thêm
-            </button>
-          </div>
-          <div className="mt-3 space-y-2">
-            {config.redLightIntervals.map((interval, index) => (
-              <div className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.025] px-3 py-2 text-xs text-slate-300" key={`${interval.startSec}-${interval.endSec}-${index}`}>
-                <span>{interval.startSec}s — {interval.endSec}s</span>
-                <button
-                  aria-label="Xóa khoảng thời gian"
-                  className="text-slate-500 hover:text-rose-300"
-                  onClick={() => updateConfig((current) => ({ ...current, redLightIntervals: current.redLightIntervals.filter((_, i) => i !== index) }))}
-                  type="button"
-                >
-                  <Trash2 size={14} />
-                </button>
+              <span />
+              {config.stopLine.length === 2
+                ? 'Đã thiết lập · 2 điểm'
+                : draftStopLine.length === 1
+                  ? 'Đang chờ điểm thứ hai'
+                  : 'Chưa thiết lập'}
+            </div>
+          </section>
+
+          <section className="tv-roi-panel">
+            <header className="tv-roi-panel__heading">
+              <span className="tv-roi-panel__icon tv-roi-panel__icon--signal"><TrafficCone aria-hidden="true" size={17} /></span>
+              <div>
+                <h3>Khoảng thời gian đèn đỏ</h3>
+                <p>Thời điểm tính theo video</p>
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="rounded-2xl border border-white/[0.07] bg-[#0c1523] p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">Cấu hình tốc độ</h3>
-          <label className="mb-3 flex items-center gap-2 text-xs text-slate-300">
-            <input
-              checked={config.speedConfig.enabled}
-              onChange={(event) => updateConfig((current) => ({ ...current, speedConfig: { ...current.speedConfig, enabled: event.target.checked } }))}
-              type="checkbox"
-            />
-            Bật phát hiện SPEEDING
-          </label>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <NumberInput
-              label="Giới hạn tốc độ (km/h)"
-              value={config.speedConfig.speedLimit}
-              onChange={(value) => updateConfig((current) => ({ ...current, speedConfig: { ...current.speedConfig, speedLimit: Number(value) } }))}
-            />
-            <NumberInput
-              label="Khoảng cách hiệu chuẩn (m)"
-              value={config.speedConfig.distanceMeters}
-              onChange={(value) => updateConfig((current) => ({ ...current, speedConfig: { ...current.speedConfig, distanceMeters: Number(value) } }))}
-            />
-          </div>
-        </section>
-      </div>
-
-      {config.lanes.length > 0 && (
-        <section className="rounded-2xl border border-white/[0.07] bg-[#0c1523] p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">Danh sách làn đường</h3>
-          <div className="grid gap-2 md:grid-cols-2">
-            {config.lanes.map((lane, index) => (
-              <div className={`rounded-xl border p-3 ${selectedLaneIndex === index ? 'border-blue-400/30 bg-blue-500/[0.06]' : 'border-white/[0.06] bg-white/[0.02]'}`} key={`${lane.laneName}-${index}`}>
-                <div className="flex items-start justify-between gap-3">
-                  <button className="text-left" onClick={() => setSelectedLaneIndex(index)} type="button">
-                    <p className="text-sm font-medium text-slate-200">{lane.laneName}</p>
-                    <p className="mt-1 text-xs text-slate-500">{lane.allowedVehicles.join(', ')}</p>
+            </header>
+            <div className="tv-roi-number-grid">
+              <NumberInput label="Bắt đầu (giây)" value={intervalStart} onChange={setIntervalStart} />
+              <NumberInput label="Kết thúc (giây)" value={intervalEnd} onChange={setIntervalEnd} />
+            </div>
+            <button className="tv-roi-add-button" onClick={addInterval} type="button">Thêm khoảng</button>
+            <div className="tv-roi-interval-list">
+              {config.redLightIntervals.length ? config.redLightIntervals.map((interval, index) => (
+                <div className="tv-roi-interval" key={`${interval.startSec}-${interval.endSec}-${index}`}>
+                  <span>{interval.startSec}s — {interval.endSec}s</span>
+                  <button
+                    aria-label="Xóa khoảng thời gian"
+                    onClick={() => updateConfig((current) => ({ ...current, redLightIntervals: current.redLightIntervals.filter((_, i) => i !== index) }))}
+                    type="button"
+                  >
+                    <Trash2 aria-hidden="true" size={14} />
                   </button>
-                  <div className="flex gap-1">
-                    <button className="rounded-lg p-2 text-slate-500 hover:bg-white/[0.05] hover:text-blue-200" onClick={() => editLane(index)} type="button">Sửa</button>
-                    <button aria-label={`Xóa ${lane.laneName}`} className="rounded-lg p-2 text-slate-500 hover:bg-rose-400/[0.06] hover:text-rose-300" onClick={() => deleteLane(index)} type="button">
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
                 </div>
+              )) : (
+                <p className="tv-roi-empty">Chưa thêm khoảng thời gian đèn đỏ.</p>
+              )}
+            </div>
+          </section>
+
+          <section className="tv-roi-panel">
+            <header className="tv-roi-panel__heading">
+              <span className="tv-roi-panel__icon tv-roi-panel__icon--speed"><Gauge aria-hidden="true" size={17} /></span>
+              <div>
+                <h3>Cấu hình tốc độ</h3>
+                <p>Hiệu chuẩn vùng đo tốc độ</p>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            </header>
+            <label className="tv-roi-toggle">
+              <input
+                checked={config.speedConfig.enabled}
+                onChange={(event) => updateConfig((current) => ({ ...current, speedConfig: { ...current.speedConfig, enabled: event.target.checked } }))}
+                type="checkbox"
+              />
+              <span>Bật phát hiện SPEEDING</span>
+            </label>
+            <div className="tv-roi-number-grid">
+              <NumberInput
+                label="Giới hạn (km/h)"
+                value={config.speedConfig.speedLimit}
+                onChange={(value) => updateConfig((current) => ({ ...current, speedConfig: { ...current.speedConfig, speedLimit: Number(value) } }))}
+              />
+              <NumberInput
+                label="Khoảng cách (m)"
+                value={config.speedConfig.distanceMeters}
+                onChange={(value) => updateConfig((current) => ({ ...current, speedConfig: { ...current.speedConfig, distanceMeters: Number(value) } }))}
+              />
+            </div>
+          </section>
+
+          <section className="tv-roi-panel tv-roi-lanes-panel">
+            <header className="tv-roi-panel__heading">
+              <span className="tv-roi-panel__icon tv-roi-panel__icon--lane"><Pentagon aria-hidden="true" size={17} /></span>
+              <div>
+                <h3>Vùng làn đường</h3>
+                <p>{config.lanes.length} vùng đã thiết lập</p>
+              </div>
+            </header>
+            {config.lanes.length > 0 ? (
+              <div className="tv-roi-lane-list">
+                {config.lanes.map((lane, index) => (
+                  <div className={`tv-roi-lane${selectedLaneIndex === index ? ' is-selected' : ''}`} key={`${lane.laneName}-${index}`}>
+                    <button className="tv-roi-lane__select" onClick={() => setSelectedLaneIndex(index)} type="button">
+                      <strong>{lane.laneName}</strong>
+                      <span>{lane.allowedVehicles.join(', ')}</span>
+                    </button>
+                    <div className="tv-roi-lane__actions">
+                      <button onClick={() => editLane(index)} type="button">Sửa</button>
+                      <button aria-label={`Xóa ${lane.laneName}`} onClick={() => deleteLane(index)} type="button">
+                        <Trash2 aria-hidden="true" size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="tv-roi-empty">Chọn Vùng làn, thêm ít nhất 3 điểm trên khung hình rồi double-click để hoàn tất.</p>
+            )}
+          </section>
+        </aside>
+      </div>
 
       {laneEditor && (
         <LaneEditor
@@ -512,10 +555,10 @@ function RoiCanvas({ session, onConfigChange }) {
 
 function NumberInput({ label, value, onChange }) {
   return (
-    <label className="block min-w-40 flex-1 text-xs text-slate-400">
+    <label className="tv-roi-number-field">
       {label}
       <input
-        className="mt-1.5 h-[42px] w-full rounded-xl border border-slate-700/80 bg-[#08111e] px-3 text-sm text-white outline-none focus:border-blue-400/70"
+        className="tv-roi-number-input"
         min="0"
         onChange={(event) => onChange(event.target.value)}
         type="number"
@@ -536,27 +579,27 @@ function LaneEditor({ editor, onClose, onSave, setEditor }) {
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true">
-      <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#0d1726] p-5 shadow-2xl">
-        <div className="mb-5 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-white">{editor.index === null ? 'Thông tin làn đường' : 'Chỉnh sửa làn đường'}</h3>
-          <button aria-label="Đóng" className="rounded-lg p-2 text-slate-500 hover:bg-white/[0.05]" onClick={onClose} type="button">
+    <div className="tv-roi-dialog-backdrop fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="roi-lane-dialog-title">
+      <div className="tv-roi-lane-dialog w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#0d1726] p-5 shadow-2xl">
+        <div className="tv-roi-lane-dialog__header mb-5 flex items-center justify-between">
+          <h3 id="roi-lane-dialog-title">{editor.index === null ? 'Thông tin làn đường' : 'Chỉnh sửa làn đường'}</h3>
+          <button aria-label="Đóng" className="tv-roi-dialog-close rounded-lg p-2 text-slate-500 hover:bg-white/[0.05]" onClick={onClose} type="button">
             <X size={17} />
           </button>
         </div>
-        <label className="block text-xs text-slate-400">
+        <label className="tv-roi-dialog-field">
           Tên làn đường
           <input
-            className="mt-1.5 w-full rounded-xl border border-slate-700/80 bg-[#08111e] px-3 py-2.5 text-sm text-white outline-none focus:border-blue-400/70"
+            className="tv-roi-number-input"
             onChange={(event) => setEditor((current) => ({ ...current, laneName: event.target.value }))}
             value={editor.laneName}
           />
         </label>
-        <fieldset className="mt-4">
-          <legend className="mb-2 text-xs text-slate-400">Loại xe được phép</legend>
-          <div className="grid grid-cols-2 gap-2">
+        <fieldset className="tv-roi-vehicle-fieldset mt-4">
+          <legend>Loại xe được phép</legend>
+          <div className="tv-roi-vehicle-options grid grid-cols-2 gap-2">
             {VEHICLE_TYPES.map((vehicle) => (
-              <label className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-sm text-slate-300" key={vehicle}>
+              <label className="tv-roi-vehicle-option flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-sm text-slate-300" key={vehicle}>
                 <input
                   checked={editor.allowedVehicles.includes(vehicle)}
                   onChange={() => toggleVehicle(vehicle)}
@@ -567,10 +610,10 @@ function LaneEditor({ editor, onClose, onSave, setEditor }) {
             ))}
           </div>
         </fieldset>
-        <div className="mt-5 flex justify-end gap-2">
-          <button className="rounded-xl border border-white/[0.08] px-4 py-2.5 text-sm text-slate-400" onClick={onClose} type="button">Hủy</button>
+        <div className="tv-roi-lane-dialog__actions mt-5 flex justify-end gap-2">
+          <button className="tv-roi-dialog-cancel rounded-xl border border-white/[0.08] px-4 py-2.5 text-sm text-slate-400" onClick={onClose} type="button">Hủy</button>
           <button
-            className="rounded-xl bg-blue-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            className="tv-roi-dialog-save rounded-xl bg-blue-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             disabled={!editor.laneName.trim() || editor.allowedVehicles.length === 0}
             onClick={onSave}
             type="button"

@@ -36,6 +36,30 @@ function UploadPage() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState(null)
 
+  const workflowSteps = [
+    {
+      id: 'upload',
+      title: 'Tải video',
+      description: 'Chọn video MP4',
+      complete: Boolean(session),
+      active: !session,
+    },
+    {
+      id: 'roi',
+      title: 'Thiết lập ROI',
+      description: 'Vạch dừng, làn đường, tốc độ',
+      complete: Boolean(session) && saving,
+      active: Boolean(session) && !saving,
+    },
+    {
+      id: 'analyze',
+      title: 'Lưu & phân tích',
+      description: 'Lưu cấu hình phiên',
+      complete: false,
+      active: saving,
+    },
+  ]
+
   function handleFileChange(event) {
     const selected = event.target.files?.[0]
     setSession(null)
@@ -149,7 +173,9 @@ function UploadPage() {
       if (!data?.streamUrl) {
         throw new Error('Backend không trả về địa chỉ luồng phân tích.')
       }
-      navigate(`/monitor/${session._id}`, { state: { streamUrl: data.streamUrl } })
+      navigate(`/monitor/${session._id}`, {
+        state: { streamUrl: data.streamUrl, sessionStatus: data.session?.status },
+      })
     } catch (error) {
       setMessage({ type: 'error', text: error.message || 'Không thể lưu cấu hình và bắt đầu phân tích.' })
     } finally {
@@ -158,38 +184,59 @@ function UploadPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <section className="overflow-hidden rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#101d31] via-[#0d1727] to-[#0b1422] p-5 sm:p-7">
+    <div className="tv-upload-page">
+      <header className="tv-upload-heading">
         <div>
-          <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-blue-300">
-            <span className="h-px w-5 bg-blue-400/70" />
-            Quản lý dữ liệu
-          </div>
-          <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">Tải video &amp; Thiết lập ROI</h2>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-            Tải video, kẻ vạch dừng, xác định làn đường và tạo vùng đo tốc độ cho phiên giám sát.
+          <p className="tv-upload-heading__kicker">Thiết lập phiên</p>
+          <h2 className="tv-upload-heading__title">Tải video &amp; Thiết lập ROI</h2>
+          <p className="tv-upload-heading__description">
+            Chuẩn bị video và vùng giám sát trước khi bắt đầu phân tích.
           </p>
         </div>
-      </section>
+        {session && (
+          <div className="tv-upload-session-chip">
+            <span aria-hidden="true" />
+            {title || 'Phiên chưa đặt tên'}
+          </div>
+        )}
+      </header>
+
+      <ol aria-label="Quy trình thiết lập phiên giám sát" className="tv-upload-workflow">
+        {workflowSteps.map((step, index) => (
+          <li
+            aria-current={step.active ? 'step' : undefined}
+            className={`tv-upload-workflow__step${step.active ? ' is-active' : ''}${step.complete ? ' is-complete' : ''}`}
+            key={step.id}
+          >
+            <span className="tv-upload-workflow__marker">
+              {step.complete ? <CheckCircle2 aria-hidden="true" size={16} /> : `0${index + 1}`}
+            </span>
+            <span className="tv-upload-workflow__copy">
+              <span>{step.title}</span>
+              <small>{step.description}</small>
+            </span>
+          </li>
+        ))}
+      </ol>
 
       {message && (
         <div
-          className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${message.type === 'success' ? 'border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200' : 'border-rose-400/20 bg-rose-400/[0.07] text-rose-200'}`}
+          className={`tv-upload-feedback tv-upload-feedback--${message.type}`}
           role={message.type === 'success' ? 'status' : 'alert'}
         >
-          {message.type === 'success' ? <CheckCircle2 className="mt-0.5 shrink-0" size={17} /> : <XCircle className="mt-0.5 shrink-0" size={17} />}
+          {message.type === 'success' ? <CheckCircle2 aria-hidden="true" size={18} /> : <XCircle aria-hidden="true" size={18} />}
           <span>{message.text}</span>
         </div>
       )}
 
       {!session && (
-        <section className="grid gap-5 rounded-2xl border border-white/[0.07] bg-[#0c1523] p-5 lg:grid-cols-[1fr_1.15fr]">
-          <div>
-            <label className="block text-sm font-medium text-slate-300" htmlFor="sessionTitle">
+        <section aria-label="Thông tin video" className="tv-upload-card tv-upload-form">
+          <div className="tv-upload-name-field">
+            <label htmlFor="sessionTitle">
               Tên phiên giám sát
             </label>
             <input
-              className="mt-2 w-full rounded-xl border border-slate-700/80 bg-[#08111e] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-blue-400/70 focus:ring-4 focus:ring-blue-500/10"
+              className="tv-upload-title-input"
               id="sessionTitle"
               onChange={(event) => setTitle(event.target.value)}
               placeholder="Ví dụ: Camera nút giao Nguyễn Trãi"
@@ -204,20 +251,23 @@ function UploadPage() {
               type="file"
             />
             <button
-              className="mt-4 flex min-h-36 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-white/[0.018] text-slate-400 transition hover:border-blue-400/40 hover:bg-blue-400/[0.035]"
+              className={`tv-upload-file-button${file ? ' has-file' : ''}`}
               onClick={() => inputRef.current?.click()}
               type="button"
             >
-              <FileVideo2 className="mb-3 text-blue-300" size={28} />
-              <span className="text-sm font-medium text-slate-300">{file ? 'Chọn file video khác' : 'Chọn video MP4'}</span>
-              <span className="mt-1 text-xs text-slate-600">Chỉ hỗ trợ định dạng .mp4</span>
+              <span className="tv-upload-file-button__icon"><FileVideo2 aria-hidden="true" size={24} /></span>
+              <span className="tv-upload-file-button__title">{file ? 'Chọn file video khác' : 'Chọn video MP4'}</span>
+              <span className="tv-upload-file-button__hint">Chọn tệp từ thiết bị · Hỗ trợ .mp4</span>
             </button>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.018] p-4">
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Thông tin file</p>
+          <div className="tv-upload-file-panel">
+            <div className="tv-upload-file-panel__heading">
+              <FileVideo2 aria-hidden="true" size={17} />
+              <h3>Thông tin file</h3>
+            </div>
             {file ? (
-              <div className="mt-4 space-y-3">
+              <div className="tv-upload-file-details">
                 <InfoRow label="Tên file" value={file.name} />
                 <InfoRow label="Dung lượng" value={formatBytes(file.size)} />
                 {videoInfo && (
@@ -230,15 +280,16 @@ function UploadPage() {
                 )}
               </div>
             ) : (
-              <div className="mt-4 flex h-32 items-center justify-center rounded-xl border border-dashed border-slate-800 text-xs text-slate-600">
-                Chưa chọn video
+              <div className="tv-upload-file-empty">
+                <span>Chưa có tệp được chọn</span>
+                <small>Thông số video sẽ hiển thị sau khi chọn file.</small>
               </div>
             )}
           </div>
 
-          <div className="lg:col-span-2">
+          <div className="tv-upload-actions">
             <button
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+              className="tv-upload-primary"
               disabled={uploading}
               onClick={handleUpload}
               type="button"
@@ -251,17 +302,17 @@ function UploadPage() {
       )}
 
       {session && (
-        <section className="space-y-5 rounded-2xl border border-white/[0.07] bg-[#0c1523] p-4 sm:p-5">
-          <div className="flex flex-col justify-between gap-3 border-b border-white/[0.06] pb-4 sm:flex-row sm:items-center">
+        <section aria-label="Thiết lập vùng giám sát" className="tv-upload-card tv-upload-roi-card">
+          <div className="tv-upload-session-heading">
             <div>
-              <p className="text-xs text-slate-500">Phiên giám sát</p>
-              <h3 className="mt-1 text-lg font-semibold text-white">{title || 'Phiên chưa đặt tên'}</h3>
+              <p>Phiên giám sát</p>
+              <h3>{title || 'Phiên chưa đặt tên'}</h3>
               {session.width && session.height && (
-                <p className="mt-1 text-xs text-slate-500">Khung hình gốc: {session.width} × {session.height}px</p>
+                <p className="tv-upload-session-heading__dimensions">Khung hình gốc: {session.width} × {session.height}px</p>
               )}
             </div>
             <button
-              className="rounded-xl border border-white/[0.08] px-3 py-2 text-xs text-slate-400 transition hover:border-rose-400/20 hover:text-rose-200"
+              className="tv-upload-secondary"
               onClick={() => setSession(null)}
               type="button"
             >
@@ -271,9 +322,9 @@ function UploadPage() {
 
           <RoiCanvas session={session} onConfigChange={setRoiConfig} />
 
-          <div className="flex justify-end border-t border-white/[0.06] pt-5">
+          <div className="tv-upload-actions tv-upload-actions--end">
             <button
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+              className="tv-upload-primary"
               disabled={saving}
               onClick={handleSaveAndStart}
               type="button"
@@ -290,9 +341,9 @@ function UploadPage() {
 
 function InfoRow({ label, value }) {
   return (
-    <div className="flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
-      <span className="shrink-0 text-xs text-slate-500">{label}</span>
-      <span className="max-w-[70%] break-all text-right text-xs font-medium text-slate-300">{value}</span>
+    <div className="tv-upload-file-row">
+      <span>{label}</span>
+      <span>{value}</span>
     </div>
   )
 }

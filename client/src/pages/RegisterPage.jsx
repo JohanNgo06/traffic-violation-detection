@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowRight, LoaderCircle, LockKeyhole, Mail, UserRound } from 'lucide-react'
+import { LoaderCircle, LockKeyhole, Mail, UserRound } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import axiosClient from '../api/axiosClient.js'
 import AuthPageShell from '../components/AuthPageShell.jsx'
@@ -64,7 +64,7 @@ function RegisterPage() {
       subtitle="Đăng ký để quản lý video và theo dõi các vi phạm giao thông."
     >
       {errorMessage && (
-        <div className="mb-5 rounded-xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm text-rose-200" role="alert">
+        <div className="mb-5 rounded-xl border border-red-300/30 bg-red-300/[0.08] px-4 py-3 text-sm leading-5 text-red-100" role="alert">
           {errorMessage}
         </div>
       )}
@@ -110,19 +110,18 @@ function RegisterPage() {
           value={confirmPassword}
         />
         <button
-          className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-500 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-400 focus:outline-none focus:ring-4 focus:ring-blue-400/20 disabled:cursor-not-allowed disabled:opacity-65"
+          className="tv-button tv-button-primary mt-2 w-full"
           disabled={isLoading}
           type="submit"
         >
-          {isLoading ? <LoaderCircle className="animate-spin" size={17} /> : null}
+          {isLoading ? <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" size={17} /> : null}
           {isLoading ? 'Đang tạo tài khoản...' : 'Tạo tài khoản'}
-          {!isLoading && <ArrowRight size={17} />}
         </button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-400">
+      <p className="mt-6 text-center text-sm text-traffic-secondary">
         Đã có tài khoản?{' '}
-        <Link className="font-semibold text-blue-300 transition hover:text-blue-200" to="/login">
+        <Link className="rounded-sm font-semibold text-traffic-accent transition-colors hover:text-[#8bd0c2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-traffic-accent" to="/login">
           Đăng nhập
         </Link>
       </p>
@@ -133,12 +132,12 @@ function RegisterPage() {
 function InputField({ autoComplete, icon, id, label, onChange, placeholder, type = 'text', value }) {
   return (
     <div>
-      <label className="mb-2 block text-sm font-medium text-slate-300" htmlFor={id}>{label}</label>
+      <label className="mb-2 block text-[13px] font-semibold text-traffic-primary" htmlFor={id}>{label}</label>
       <div className="relative">
-        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500">{icon}</span>
+        <span aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-traffic-secondary">{icon}</span>
         <input
           autoComplete={autoComplete}
-          className="w-full rounded-xl border border-slate-700/80 bg-[#0d1726] py-3 pl-11 pr-4 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-blue-400/70 focus:ring-4 focus:ring-blue-500/10"
+          className="tv-control w-full pl-11 pr-4 text-sm transition-colors placeholder:text-traffic-secondary focus:border-traffic-accent"
           id={id}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
