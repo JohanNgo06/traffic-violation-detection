@@ -1,5 +1,6 @@
 import { TrafficCone } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import ThemeMenu from '../theme/ThemeMenu.jsx'
 
 const photoSource =
   'https://commons.wikimedia.org/wiki/File:1025052_An_aerial_view_of_the_traffic_circle_in_Kabul_2013.jpg'
@@ -59,8 +60,11 @@ function AuthPageShell({ children, mode, subtitle, title }) {
           </div>
         </section>
 
-        <section className="flex min-h-screen flex-col px-5 py-5 sm:px-8 lg:justify-center lg:px-8 xl:px-14">
-          <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col justify-center py-4">
+        <section className="tv-auth-panel relative flex min-h-screen flex-col px-5 py-5 sm:px-8 lg:justify-center lg:px-8 xl:px-14">
+          <div className="tv-auth-theme">
+            <ThemeMenu />
+          </div>
+          <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col justify-center py-12 sm:py-4">
             <div className="mb-7 lg:hidden">
               <BrandMark />
             </div>

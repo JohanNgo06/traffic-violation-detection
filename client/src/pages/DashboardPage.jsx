@@ -24,18 +24,18 @@ import { vehicleDistribution, violationCounts } from '../services/dashboardData.
 import { getDashboardData, isMockMode } from '../services/dashboardService.js'
 
 const VIOLATION_COLORS = {
-  RED_LIGHT: '#f87171',
-  WRONG_LANE: '#fb923c',
-  WRONG_WAY: '#c084fc',
-  SPEEDING: '#facc15',
+  RED_LIGHT: 'var(--tv-violation-red)',
+  WRONG_LANE: 'var(--tv-violation-orange)',
+  WRONG_WAY: 'var(--tv-violation-purple)',
+  SPEEDING: 'var(--tv-violation-yellow)',
 }
 
 const VEHICLE_COLORS = {
-  motorbike: '#62b6a5',
-  car: '#70a9dd',
-  truck: '#e5b85c',
-  bus: '#b997d8',
-  unknown: '#abbac4',
+  motorbike: 'var(--tv-vehicle-motorbike)',
+  car: 'var(--tv-vehicle-car)',
+  truck: 'var(--tv-vehicle-truck)',
+  bus: 'var(--tv-vehicle-bus)',
+  unknown: 'var(--tv-vehicle-unknown)',
 }
 
 function DashboardPage() {
@@ -193,27 +193,27 @@ function DashboardPage() {
                           </linearGradient>
                         ))}
                       </defs>
-                      <CartesianGrid stroke="#2d414b" strokeDasharray="3 5" vertical={false} />
+                      <CartesianGrid stroke="var(--tv-chart-grid)" strokeDasharray="3 5" vertical={false} />
                       <XAxis
                         axisLine={false}
                         dataKey="shortName"
-                        tick={{ fill: '#b5c3c4', fontSize: 12 }}
+                        tick={{ fill: 'var(--tv-chart-tick)', fontSize: 12 }}
                         tickLine={false}
                         tickMargin={10}
                       />
                       <YAxis
                         allowDecimals={false}
                         axisLine={false}
-                        tick={{ fill: '#9eafb2', fontSize: 12 }}
+                        tick={{ fill: 'var(--tv-chart-tick)', fontSize: 12 }}
                         tickLine={false}
                         width={34}
                       />
-                      <Tooltip content={<ChartTooltip unit="vi phạm" />} cursor={{ fill: 'rgba(124,205,187,0.07)' }} />
+                      <Tooltip content={<ChartTooltip unit="vi phạm" />} cursor={{ fill: 'var(--tv-chart-cursor)' }} />
                       <Bar dataKey="value" name="Số vi phạm" radius={[5, 5, 0, 0]} maxBarSize={48}>
                         {violationChart.map((item) => (
                           <Cell fill={`url(#tv-violation-bar-${item.type})`} key={item.type} />
                         ))}
-                        <LabelList dataKey="value" fill="#e1e9e6" fontSize={12} position="top" />
+                        <LabelList dataKey="value" fill="var(--tv-chart-label)" fontSize={12} position="top" />
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
@@ -252,7 +252,7 @@ function DashboardPage() {
                           innerRadius={62}
                           outerRadius={96}
                           paddingAngle={3}
-                          stroke="#132127"
+                          stroke="var(--tv-chart-hole)"
                           strokeWidth={2}
                           cornerRadius={4}
                         >
@@ -309,7 +309,7 @@ function ChartTooltip({ active, payload, label, unit }) {
   const point = payload[0]
   const color = VIOLATION_COLORS[point.payload?.type]
     || VEHICLE_COLORS[point.payload?.type]
-    || (typeof point.color === 'string' && !point.color.startsWith('url(') ? point.color : '#7ccdbb')
+    || (typeof point.color === 'string' && !point.color.startsWith('url(') ? point.color : 'var(--tv-accent)')
   return (
     <div className="tv-chart-tooltip">
       <span className="tv-chart-tooltip__label">

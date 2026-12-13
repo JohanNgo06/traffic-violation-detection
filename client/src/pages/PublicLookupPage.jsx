@@ -5,6 +5,7 @@ import { API_BASE_URL, isMockMode } from '../api/apiConfig.js'
 import { lookupByPlate } from '../api/publicApi.js'
 import PublicLookupResults from '../components/PublicLookupResults.jsx'
 import { lookupFailure, lookupPlate, plateLimit, publicLookupResult } from '../services/publicLookup.js'
+import ThemeMenu from '../theme/ThemeMenu.jsx'
 import atlasUrl from '../assets/public-atlas.svg?url'
 import './publicLookup.css'
 
@@ -116,7 +117,10 @@ export default function PublicLookupPage() {
           <span><TrafficCone size={23} strokeWidth={1.8} aria-hidden="true" /></span>
           Traffic Vision
         </div>
-        <Link to="/login"><LogIn size={17} aria-hidden="true" />Đăng nhập</Link>
+        <div className="tv-lookup-header__actions">
+          <ThemeMenu />
+          <Link to="/login"><LogIn size={17} aria-hidden="true" />Đăng nhập</Link>
+        </div>
       </header>
 
       <main style={{ '--lookup-atlas': `url("${atlasUrl}")` }}>

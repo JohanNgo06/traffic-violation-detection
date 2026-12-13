@@ -5,8 +5,24 @@
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#080e19" />
+    <meta name="theme-color" content="#0a1117" />
     <meta name="description" content="Hệ thống giám sát và phân tích vi phạm giao thông." />
+    <script>
+      (() => {
+        const key = 'traffic-vision-theme'
+        try {
+          const saved = localStorage.getItem(key)
+          const valid = ['light', 'dark', 'system'].includes(saved)
+          if (saved !== null && !valid) localStorage.removeItem(key)
+          const preference = valid ? saved : 'dark'
+          const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          document.documentElement.dataset.theme =
+            preference === 'system' ? (systemDark ? 'dark' : 'light') : preference
+        } catch {
+          document.documentElement.dataset.theme = 'dark'
+        }
+      })()
+    </script>
     <title>Traffic Vision | Giám sát giao thông</title>
   </head>
   <body>

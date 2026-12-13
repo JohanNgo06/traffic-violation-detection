@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { clearAuth, getStoredUser } from '../utils/authStorage.js'
+import ThemeMenu from '../theme/ThemeMenu.jsx'
 
 const navigation = [
   { label: 'Tổng quan', path: '/dashboard', icon: LayoutDashboard },
@@ -215,7 +216,7 @@ function MainLayout() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5 sm:gap-4">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-4">
             <div className="hidden min-w-0 text-right sm:block">
               <p className="max-w-48 truncate text-[13px] font-medium text-traffic-primary">
                 {user?.fullName || 'Người dùng'}
@@ -224,11 +225,12 @@ function MainLayout() {
             </div>
             <div
               aria-label={`Người dùng ${user?.fullName || 'Người dùng'}`}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-traffic-border bg-[#192832] text-sm font-semibold text-traffic-primary"
+              className="tv-account-avatar flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-traffic-border text-sm font-semibold text-traffic-primary"
               role="img"
             >
               {(user?.fullName || 'U').trim().charAt(0).toUpperCase()}
             </div>
+            <ThemeMenu />
             <button
               aria-label="Đăng xuất"
               className="tv-interactive inline-flex h-9 items-center justify-center gap-2 rounded-[9px] border border-traffic-border px-2.5 text-[13px] font-medium text-traffic-secondary transition-colors hover:border-traffic-accent/45 hover:bg-traffic-accent/10 hover:text-traffic-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-traffic-accent sm:px-3"
