@@ -1,62 +1,99 @@
+
 const mongoose = require("mongoose");
 
-// Khai báo cấu trúc Violation
 const violationSchema = new mongoose.Schema({
-  // ID người dùng sở hữu vi phạm
-  userId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: "User",
-    required: true,
-  },
+    userId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        required: true
+    },
 
-  // ID phiên video phát hiện vi phạm
-  sessionId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: "VideoSession",
-    required: true,
-  },
+    sessionId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "VideoSession",
+        required: true
+    },
 
-  // ID phương tiện được AI theo dõi
-  trackId: {
-    type: Number,
-  },
+    trackId: {
+        type: Number,
+        required: true
+    },
 
-  // Loại phương tiện
-  vehicleType: {
-    type: String,
-    enum: ["motorbike", "motorcycle", "car", "truck", "bus"],
-  },
+    vehicleId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Vehicle",
+        default: null
+    },
 
-  // Loại vi phạm giao thông
-  violationType: {
-    type: String,
-    enum: ["RED_LIGHT", "WRONG_LANE", "WRONG_WAY", "SPEEDING"],
-  },
+    vehicleType: {
+        type: String,
+        enum: ["motorbike", "car", "truck", "bus"]
+    },
 
-  // Thời điểm xảy ra vi phạm trong video
-  timestampInVideo: {
-    type: String,
-  },
+    violationType: {
+        type: String,
+        enum: ["RED_LIGHT", "WRONG_LANE", "WRONG_WAY", "SPEEDING"],
+        required: true
+    },
 
-  // Đường dẫn ảnh toàn cảnh
-  fullImageUrl: {
-    type: String,
-  },
+    licensePlate: {
+        type: String,
+        default: null,
+        trim: true
+    },
 
-  // Đường dẫn ảnh phương tiện vi phạm
-  cropImageUrl: {
-    type: String,
-  },
+    normalizedPlate: {
+        type: String,
+        default: null,
+        trim: true,
+        uppercase: true
+    },
 
-  // Thời gian lưu dữ liệu
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
+    plateImageUrl: {
+        type: String,
+        default: null
+    },
+
+    timestampInVideo: {
+        type: String
+    },
+
+    fullImageUrl: {
+        type: String
+    },
+
+    cropImageUrl: {
+        type: String
+    },
+
+    fineAmount: {
+        type: Number,
+        default: null,
+        min: 0
+    },
+
+    decreeClause: {
+        type: String,
+        default: null
+    },
+
+    status: {
+        type: String,
+        enum: ["PENDING", "VERIFIED", "REJECTED"],
+        default: "PENDING"
+    },
+
+    createdAt: {
+        type: Date,
+        default: Date.now
+    }
 });
 
-// Tạo Model Violation
+violationSchema.index(
+    { sessionId: 1, trackId: 1, violationType: 1 },
+    { unique: true }
+);
+
 const Violation = mongoose.model("Violation", violationSchema);
 
-// Xuất Model
 module.exports = Violation;

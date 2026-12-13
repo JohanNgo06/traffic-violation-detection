@@ -18,14 +18,14 @@ const server = http.createServer(app);
 const io = new Server(server, {
     cors: {
         origin: "http://localhost:5173",
-        methods: ["GET", "POST", "PUT", "DELETE"]
+        methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
     }
 });
 
 // Cho phép Frontend truy cập Backend
 app.use(cors({
     origin: "http://localhost:5173",
-    methods: ["GET", "POST", "PUT", "DELETE"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     credentials: true
 }));
 
@@ -64,23 +64,36 @@ io.on("connection", (socket) => {
 const authRoutes = require("./routes/auth");
 const sessionRoutes = require("./routes/sessions");
 const violationRoutes = require("./routes/violations");
+const vehiclesRoutes = require("./routes/vehicles");
+const fineRulesRoutes = require("./routes/fineRules");
+const publicRoutes = require("./routes/public");
+// Import hàm khởi tạo dữ liệu mức phạt
+const seedFineRules = require("./utils/seedFineRules");
 
 // Khai báo API
 app.use("/api/auth", authRoutes);
 app.use("/api/sessions", sessionRoutes);
 app.use("/api/violations", violationRoutes);
+app.use("/api/vehicles", vehiclesRoutes);
+app.use("/api/fine-rules", fineRulesRoutes);
+app.use("/api/public", publicRoutes);
 
 // Kết nối MongoDB và chạy Server
 const PORT = process.env.PORT || 5000;
 
 mongoose.connect(process.env.MONGO_URI)
-    .then(() => {
+    .then(async () => {
         console.log("MongoDB connected successfully!");
 
+        // Khởi tạo dữ liệu mức phạt
+        await seedFineRules();
+
+        // Khởi chạy Backend
         server.listen(PORT, () => {
             console.log(`Server running at http://localhost:${PORT}`);
         });
     })
     .catch((error) => {
-        console.error("MongoDB connection error:", error);
+        console.error("MongoDB connection or seeding error:", error);
     });
+
