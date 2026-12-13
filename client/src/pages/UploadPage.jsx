@@ -3,18 +3,7 @@ import { CheckCircle2, FileVideo2, LoaderCircle, Upload as UploadIcon, XCircle }
 import { useNavigate } from 'react-router-dom'
 import axiosClient from '../api/axiosClient.js'
 import RoiCanvas from '../components/RoiCanvas.jsx'
-
-const emptyRoiConfig = {
-  stopLine: [],
-  redLightIntervals: [],
-  lanes: [],
-  speedConfig: {
-    enabled: false,
-    speedLimit: 40,
-    distanceMeters: 10,
-    measurementZone: [],
-  },
-}
+import { buildRoiPayload, createEmptyRoiDraft, validateRoiDraft } from '../utils/roiGeometry.js'
 
 function formatBytes(bytes) {
   if (!bytes) return '0 B'
@@ -31,7 +20,7 @@ function UploadPage() {
   const [file, setFile] = useState(null)
   const [videoInfo, setVideoInfo] = useState(null)
   const [session, setSession] = useState(null)
-  const [roiConfig, setRoiConfig] = useState(emptyRoiConfig)
+  const [roiConfig, setRoiConfig] = useState(createEmptyRoiDraft)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState(null)
@@ -47,7 +36,7 @@ function UploadPage() {
     {
       id: 'roi',
       title: 'Thiết lập ROI',
-      description: 'Vạch dừng, làn đường, tốc độ',
+      description: 'Chọn các luật và cấu hình vùng',
       complete: Boolean(session) && saving,
       active: Boolean(session) && !saving,
     },
@@ -121,7 +110,7 @@ function UploadPage() {
         throw new Error('Dữ liệu phiên tải lên không hợp lệ.')
       }
       setSession(data.session)
-      setRoiConfig(emptyRoiConfig)
+      setRoiConfig(createEmptyRoiDraft())
       setMessage({ type: 'success', text: 'Tải video thành công. Bạn có thể thiết lập vùng giám sát.' })
     } catch (error) {
       setMessage({ type: 'error', text: error.message || 'Tải video thất bại.' })
@@ -131,31 +120,9 @@ function UploadPage() {
   }
 
   function validateRoi(config) {
-    if (!config.stopLine || config.stopLine.length !== 2) {
-      return 'Vui lòng thiết lập vạch dừng bằng 2 điểm.'
-    }
-    if (!config.lanes || config.lanes.length === 0) {
-      return 'Vui lòng tạo ít nhất một vùng làn đường.'
-    }
-    const invalidLane = config.lanes.find((lane) =>
-      !lane.laneName ||
-      !lane.allowedVehicles?.length ||
-      !lane.polygon ||
-      lane.polygon.length < 3,
-    )
-    if (invalidLane) return 'Mỗi làn đường phải có tên, loại xe và ít nhất 3 điểm.'
-    if (config.speedConfig?.enabled) {
-      if (config.speedConfig.measurementZone?.length < 3) {
-        return 'Vui lòng vẽ vùng đo tốc độ hoặc tắt phát hiện SPEEDING.'
-      }
-      if (!Number.isFinite(config.speedConfig.speedLimit) || config.speedConfig.speedLimit <= 0) {
-        return 'Giới hạn tốc độ phải lớn hơn 0 km/h.'
-      }
-      if (!Number.isFinite(config.speedConfig.distanceMeters) || config.speedConfig.distanceMeters <= 0) {
-        return 'Khoảng cách hiệu chuẩn phải lớn hơn 0 mét.'
-      }
-    }
-    return null
+    const width = Number(session?.width) || 1280
+    const height = Number(session?.height) || 720
+    return validateRoiDraft(config, width, height, videoInfo?.duration, true)
   }
 
   async function handleSaveAndStart() {
@@ -165,10 +132,11 @@ function UploadPage() {
       setMessage({ type: 'error', text: validationError })
       return
     }
+    const roiPayload = buildRoiPayload(roiConfig)
 
     setSaving(true)
     try {
-      await axiosClient.put(`/sessions/${session._id}/config`, { roiConfig })
+      await axiosClient.put(`/sessions/${session._id}/config`, { roiConfig: roiPayload })
       const { data } = await axiosClient.post(`/sessions/${session._id}/start`)
       if (!data?.streamUrl) {
         throw new Error('Backend không trả về địa chỉ luồng phân tích.')
@@ -320,7 +288,7 @@ function UploadPage() {
             </button>
           </div>
 
-          <RoiCanvas session={session} onConfigChange={setRoiConfig} />
+          <RoiCanvas duration={videoInfo?.duration} session={session} onConfigChange={setRoiConfig} />
 
           <div className="tv-upload-actions tv-upload-actions--end">
             <button

@@ -2908,6 +2908,12 @@ button {
   color: #f7e3a1;
 }
 
+.tv-roi-tool-button[data-tool="lightBox"][aria-pressed="true"] {
+  border-color: rgb(229 184 92 / 43%);
+  background: linear-gradient(135deg, rgb(229 184 92 / 12%), rgb(229 184 92 / 4%));
+  color: #f0d99c;
+}
+
 .tv-roi-tool-button[data-tool="speed"][aria-pressed="true"] {
   border-color: rgb(192 132 252 / 42%);
   background: linear-gradient(135deg, rgb(192 132 252 / 13%), rgb(192 132 252 / 5%));
@@ -2930,6 +2936,50 @@ button {
   border-color: rgb(248 113 113 / 42%);
   background: rgb(248 113 113 / 7%);
   color: #ffc1c1;
+}
+
+.tv-roi-action--complete {
+  border-color: rgb(98 182 165 / 34%);
+  background: rgb(98 182 165 / 9%);
+  color: #a9ddd0;
+}
+
+.tv-roi-action--complete:hover:not(:disabled) {
+  border-color: rgb(98 182 165 / 55%);
+  background: rgb(98 182 165 / 15%);
+  color: #d3eee7;
+}
+
+.tv-roi-action--complete:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.tv-roi-action--json {
+  border-color: rgb(142 167 174 / 22%);
+  background: rgb(142 167 174 / 5%);
+  color: #bac9c9;
+}
+
+.tv-roi-feedback {
+  margin: -0.3rem 0 0;
+  border: 1px solid;
+  border-radius: 0.65rem;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.tv-roi-feedback--error {
+  border-color: rgb(248 113 113 / 30%);
+  background: rgb(248 113 113 / 7%);
+  color: #ffc1c1;
+}
+
+.tv-roi-feedback--success {
+  border-color: rgb(98 182 165 / 28%);
+  background: rgb(98 182 165 / 6%);
+  color: #b6e2d7;
 }
 
 .tv-roi-workspace {
@@ -2970,6 +3020,165 @@ button {
   align-content: start;
   gap: 0.75rem;
   min-width: 0;
+}
+
+.tv-roi-law-card {
+  display: grid;
+  gap: 0.7rem;
+  background: linear-gradient(145deg, #142128, #0d171c);
+}
+
+.tv-roi-law-card.is-active {
+  border-color: #52736f;
+  box-shadow: inset 3px 0 #62b6a5, 0 8px 20px rgb(0 0 0 / 11%);
+}
+
+.tv-roi-law-card__header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.tv-roi-law-card__title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.65rem;
+  border: 0;
+  border-radius: 0.6rem;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+}
+
+.tv-roi-law-card__title > span:last-child {
+  display: grid;
+  min-width: 0;
+  gap: 0.18rem;
+}
+
+.tv-roi-law-card__title strong {
+  color: #e0eae8;
+  font-size: 0.83rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.tv-roi-law-card__title small {
+  color: #98aaad;
+  font-size: 0.69rem;
+  line-height: 1.4;
+}
+
+.tv-roi-law-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.42rem;
+  color: #b6c4c3;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tv-roi-law-toggle input {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  accent-color: #62b6a5;
+}
+
+.tv-roi-inline-action,
+.tv-roi-icon-action {
+  display: inline-flex;
+  min-height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  border: 1px solid #354d54;
+  border-radius: 0.58rem;
+  background: #101b20;
+  padding: 0.45rem 0.65rem;
+  color: #c3d1cf;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.tv-roi-inline-action:hover,
+.tv-roi-icon-action:hover {
+  border-color: #668780;
+  background: #17272b;
+  color: #e2f0ec;
+}
+
+.tv-roi-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  border: 1px solid #30464e;
+  border-radius: 0.65rem;
+  background: #0c1519;
+  padding: 0.22rem;
+}
+
+.tv-roi-mode-switch button {
+  min-height: 2.25rem;
+  border: 1px solid transparent;
+  border-radius: 0.48rem;
+  background: transparent;
+  color: #9eafb1;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tv-roi-mode-switch button.is-selected {
+  border-color: #48665f;
+  background: #1b302e;
+  color: #c5e7dd;
+}
+
+.tv-roi-lightbox-controls,
+.tv-roi-manual-intervals {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.tv-roi-lightbox-controls p,
+.tv-roi-manual-intervals > p,
+.tv-roi-estimator-note {
+  margin: 0;
+  color: #9eafb1;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.tv-roi-lightbox-controls__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.tv-roi-coordinate-note {
+  color: #c3ac76;
+  font-size: 0.68rem;
+}
+
+.tv-roi-estimator-note {
+  border-left: 2px solid #715f86;
+  padding-left: 0.55rem;
+}
+
+.tv-roi-direction-warning {
+  color: #e6bb76 !important;
+  white-space: normal !important;
 }
 
 .tv-roi-panel {
@@ -3164,11 +3373,27 @@ button {
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
-.tv-roi-interval button:hover,
 .tv-roi-lane__actions button:last-child:hover {
   border-color: rgb(248 113 113 / 35%);
   background: rgb(248 113 113 / 8%);
   color: #ffb5b5;
+}
+
+.tv-roi-interval button:last-child:hover {
+  border-color: rgb(248 113 113 / 35%);
+  background: rgb(248 113 113 / 8%);
+  color: #ffb5b5;
+}
+
+.tv-roi-interval button:first-child:hover {
+  border-color: rgb(98 182 165 / 32%);
+  background: rgb(98 182 165 / 8%);
+  color: #b8e4da;
+}
+
+.tv-roi-lane__actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
 }
 
 .tv-roi-empty {
@@ -3378,6 +3603,11 @@ button {
     grid-template-columns: minmax(0, 1.55fr) minmax(20rem, 0.75fr);
     align-items: start;
   }
+
+  .tv-roi-stage {
+    position: sticky;
+    top: 1rem;
+  }
 }
 
 @media (max-width: 900px) {
@@ -3479,6 +3709,10 @@ button {
     padding: 0.8rem;
   }
 
+  .tv-roi-law-card__title strong {
+    font-size: 0.78rem;
+  }
+
   .tv-roi-stop-panel {
     align-items: flex-start;
     flex-direction: column;
@@ -3492,6 +3726,8 @@ button {
   .tv-roi-tool-button,
   .tv-roi-action,
   .tv-roi-add-button,
+  .tv-roi-inline-action,
+  .tv-roi-mode-switch button,
   .tv-roi-lane,
   .tv-roi-interval button,
   .tv-roi-lane__actions button,
