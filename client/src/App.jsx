@@ -9,6 +9,9 @@ import MonitorPage from './pages/MonitorPage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 import SessionsPage from './pages/SessionsPage.jsx'
 import ViolationsPage from './pages/ViolationsPage.jsx'
+import PublicLookupPage from './pages/PublicLookupPage.jsx'
+import VehiclesPage from './pages/VehiclesPage.jsx'
+import FineRulesPage from './pages/FineRulesPage.jsx'
 
 
 function App() {
@@ -17,6 +20,7 @@ function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/tra-cuu" element={<PublicLookupPage />} />
         <Route element={<PrivateRoute />}>
           <Route element={<MainLayout />}>
             <Route path="/dashboard" element={<DashboardPage />} />
@@ -24,6 +28,8 @@ function App() {
             <Route path="/violations" element={<ViolationsPage />} />
             <Route path="/sessions" element={<SessionsPage />} />
             <Route path="/monitor/:sessionId" element={<MonitorPage />} />
+            <Route path="/vehicles" element={<VehiclesPage />} />
+            <Route path="/fine-rules" element={<FineRulesPage />} />
           </Route>
         </Route>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />

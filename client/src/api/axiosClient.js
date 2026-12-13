@@ -1,8 +1,9 @@
 import axios from "axios";
 import { clearAuth } from "../utils/authStorage.js";
+import { API_BASE_URL } from "./apiConfig.js";
 
 const axiosClient = axios.create({
-  baseURL: "http://localhost:5000/api",
+  baseURL: API_BASE_URL,
   headers: {
     "Content-Type": "application/json",
   },

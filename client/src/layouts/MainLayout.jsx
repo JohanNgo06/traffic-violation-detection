@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import {
   AlertTriangle,
+  CarFront,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
   LayoutDashboard,
   LogOut,
   Menu,
+  SlidersHorizontal,
   TrafficCone,
   Upload,
   X,
@@ -19,6 +21,8 @@ const navigation = [
   { label: 'Tải video & Kẻ vạch', path: '/upload', icon: Upload },
   { label: 'Lịch sử vi phạm', path: '/violations', icon: AlertTriangle },
   { label: 'Video của tôi', path: '/sessions', icon: Clapperboard },
+  { label: 'Phương tiện tái phạm', path: '/vehicles', icon: CarFront },
+  { label: 'Cấu hình bảng giá phạt', path: '/fine-rules', icon: SlidersHorizontal },
 ]
 
 function MainLayout() {
