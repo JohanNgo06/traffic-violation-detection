@@ -1,3 +1,4 @@
+import { services } from '../api/apiConfig.js'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
@@ -14,54 +15,34 @@ import {
 } from 'lucide-react'
 import { getStoredUser } from '../utils/authStorage.js'
 import { getSessionStatusLabel, normalizeSessionStatus } from '../utils/sessionStatus.js'
+import { getViolationDetails, monitorEvent, vehicleCode, vehicleLabels, videoSeconds, violationLabels, violationTones } from '../utils/violation.js'
+import { feedLimit, getViolationKey, rememberEvent } from '../utils/monitorFeed.js'
 import { getSessions } from '../services/dashboardService.js'
 import {
   connectMonitorSocket,
   isMonitorMockMode,
+  stopConfirmed,
   stopMonitorSession,
 } from '../services/monitorService.js'
 
 const VIOLATION_META = {
+  __proto__: null,
   RED_LIGHT: {
-    label: 'Vượt đèn đỏ',
     badge: 'border-red-400/25 bg-red-400/[0.12] text-red-200',
-    tone: 'red',
     icon: TrafficCone,
   },
   WRONG_LANE: {
-    label: 'Đi sai làn',
     badge: 'border-orange-400/25 bg-orange-400/[0.12] text-orange-200',
-    tone: 'orange',
     icon: Waypoints,
   },
   WRONG_WAY: {
-    label: 'Đi ngược chiều',
     badge: 'border-purple-400/25 bg-purple-400/[0.12] text-purple-200',
-    tone: 'purple',
     icon: RefreshCw,
   },
   SPEEDING: {
-    label: 'Chạy quá tốc độ',
     badge: 'border-yellow-400/25 bg-yellow-400/[0.12] text-yellow-200',
-    tone: 'yellow',
     icon: Gauge,
   },
-}
-
-const VEHICLE_LABELS = {
-  motorbike: 'Xe máy',
-  car: 'Ô tô',
-  truck: 'Xe tải',
-  bus: 'Xe buýt',
-}
-
-function getViolationKey(item) {
-  return [
-    item.sessionId,
-    item.trackId,
-    item.violationType,
-    item.timestampInVideo,
-  ].join('-')
 }
 
 function createMockViolation(sessionId, index) {
@@ -89,48 +70,51 @@ function createMockViolation(sessionId, index) {
 
 function MonitorPage() {
   const { sessionId } = useParams()
+  return <SessionMonitor key={sessionId} sessionId={sessionId} />
+}
+
+function SessionMonitor({ sessionId }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const streamUrlFromUpload = location.state?.streamUrl
-  const sessionStatusFromNavigation = location.state?.sessionStatus
-  const streamUrl = isMonitorMockMode
+  const launch = location.state?.sessionId === sessionId ? location.state : null
+  const streamUrlFromUpload = launch?.streamUrl
+  const sessionStatusFromNavigation = launch?.sessionStatus
+  // URL bị từ chối khi start không được thay bằng stream mặc định.
+  const streamUrl = isMonitorMockMode || streamUrlFromUpload === ''
     ? ''
-    : (streamUrlFromUpload || `http://localhost:8000/stream/${sessionId}`)
+    : services.streamUrl(streamUrlFromUpload, sessionId)
 
   const [streamStatus, setStreamStatus] = useState(
-    isMonitorMockMode ? 'analyzing' : 'connecting',
+    isMonitorMockMode ? 'analyzing' : streamUrl ? 'connecting' : 'error',
   )
   const [socketStatus, setSocketStatus] = useState(
-    isMonitorMockMode ? 'mock' : 'connecting',
+    isMonitorMockMode ? 'mock' : services.socket ? 'connecting' : 'disconnected',
   )
-  const [sessionStatusState, setSessionStatusState] = useState(null)
+  const [sessionStatus, setSessionStatus] = useState(() => normalizeSessionStatus(sessionStatusFromNavigation))
   const [violations, setViolations] = useState([])
   const [newestViolationKey, setNewestViolationKey] = useState(null)
-  const [isStopping, setIsStopping] = useState(false)
+  const [stopState, setStopState] = useState('idle')
+  const stopRequest = useRef(null)
+  const isStopping = stopState === 'stopping'
+  const stopped = stopState === 'confirmed' || sessionStatus === 'stopped'
+  const mockStopped = isMonitorMockMode && stopped
   const [notice, setNotice] = useState(null)
   const knownViolationKeys = useRef(new Set())
   const mockIndex = useRef(0)
-  const sessionStatusLookupRef = useRef(0)
-  const sessionStatus = sessionStatusState?.locationKey === location.key
-    ? sessionStatusState.status
-    : normalizeSessionStatus(sessionStatusFromNavigation)
+  const statusRequest = useRef(null)
 
   const addViolation = useCallback((payload) => {
     if (!payload || payload.sessionId !== sessionId) return
-    const key = getViolationKey(payload)
-    if (knownViolationKeys.current.has(key)) return
-    knownViolationKeys.current.add(key)
+    const event = monitorEvent(payload)
+    const key = getViolationKey(event)
+    if (!rememberEvent(knownViolationKeys.current, key)) return
     setNewestViolationKey(key)
-
-    setViolations((current) => [
-      payload,
-      ...current.filter((item) => getViolationKey(item) !== key),
-    ].slice(0, 50))
+    setViolations(current => [event, ...current.slice(0, feedLimit - 1)])
   }, [sessionId])
 
   useEffect(() => {
     if (isMonitorMockMode) {
-      if (sessionStatus === 'stopped') return undefined
+      if (mockStopped) return undefined
 
       const interval = window.setInterval(() => {
         mockIndex.current += 1
@@ -148,68 +132,63 @@ function MonitorPage() {
       onStatus: setSocketStatus,
     })
 
-    return () => socket?.disconnect()
-  }, [addViolation, sessionId, sessionStatus])
-
-  useEffect(() => {
-    knownViolationKeys.current.clear()
-  }, [sessionId])
-
-  useEffect(() => {
-    let active = true
-    const lookupId = ++sessionStatusLookupRef.current
-
-    if (sessionStatusFromNavigation) {
-      return () => {
-        active = false
-        if (sessionStatusLookupRef.current === lookupId) {
-          sessionStatusLookupRef.current += 1
-        }
-      }
-    }
-
-    getSessions()
-      .then((sessions) => {
-        if (!active || sessionStatusLookupRef.current !== lookupId) return
-        const session = sessions.find((item) => String(item._id) === String(sessionId))
-        setSessionStatusState({
-          locationKey: location.key,
-          status: normalizeSessionStatus(session?.status || session?.processingStatus),
-        })
-      })
-      .catch((error) => {
-        if (!active || sessionStatusLookupRef.current !== lookupId) return
-        console.error('Không thể tải trạng thái phiên giám sát:', error)
-        setSessionStatusState({ locationKey: location.key, status: 'unknown' })
-      })
-
     return () => {
-      active = false
-      if (sessionStatusLookupRef.current === lookupId) {
-        sessionStatusLookupRef.current += 1
-      }
+      socket?.removeAllListeners()
+      socket?.disconnect()
     }
-  }, [sessionId, sessionStatusFromNavigation, location.key])
+  }, [addViolation, sessionId, mockStopped])
+
+  useEffect(() => {
+    if (sessionStatusFromNavigation) return
+    const request = new AbortController()
+    statusRequest.current = request
+    getSessions(request.signal)
+      .then(({ items }) => {
+        if (request.signal.aborted) return
+        const session = items.find(item => item._id === sessionId)
+        setSessionStatus(normalizeSessionStatus(session?.status || session?.processingStatus))
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setSessionStatus('unknown')
+      })
+    return () => request.abort()
+  }, [sessionId, sessionStatusFromNavigation])
+
+  useEffect(() => () => stopRequest.current?.abort(), [])
 
   async function handleStop() {
+    if (stopped || stopRequest.current) return
+    const request = new AbortController()
+    stopRequest.current = request
     setNotice(null)
-    setIsStopping(true)
+    setStopState('stopping')
     try {
-      const result = await stopMonitorSession(sessionId)
-      sessionStatusLookupRef.current += 1
-      setSessionStatusState({
-        locationKey: location.key,
-        status: normalizeSessionStatus(isMonitorMockMode ? 'stopped' : result?.session?.status),
-      })
+      const result = await stopMonitorSession(sessionId, request.signal)
+      if (request.signal.aborted) return
+      if (!stopConfirmed(result, sessionId)) {
+        throw new Error('Máy chủ chưa xác nhận dừng phiên này. Hãy kiểm tra trước khi thử lại.')
+      }
+      statusRequest.current?.abort()
+      const status = normalizeSessionStatus(result.session?.status)
+      if (result.session?.status) setSessionStatus(status)
+      setStopState('confirmed')
       setStreamStatus('stopped')
-      setNotice({ type: 'success', text: 'Đã dừng xử lý phiên giám sát.' })
+      setNotice({
+        type: 'success',
+        text: status === 'pending'
+          ? 'Đã dừng lượt xử lý này. Máy chủ đã đưa phiên về trạng thái chờ.'
+          : 'Đã dừng xử lý phiên giám sát.',
+      })
     } catch (error) {
+      if (request.signal.aborted) return
+      stopRequest.current = null
+      setStopState('idle')
       setNotice({
         type: 'error',
-        text: error.message || 'Không thể dừng xử lý. Vui lòng thử lại.',
+        text: error.isAxiosError && !error.response
+          ? 'Mất kết nối hoặc hết thời gian chờ. Chưa xác nhận được kết quả dừng. Hãy kiểm tra phiên trước khi thử lại.'
+          : error.message || 'Không thể dừng xử lý. Vui lòng thử lại.',
       })
-    } finally {
-      setIsStopping(false)
     }
   }
 
@@ -217,7 +196,7 @@ function MonitorPage() {
     setStreamStatus('error')
   }
 
-  const normalizedSessionStatus = normalizeSessionStatus(sessionStatus)
+  const normalizedSessionStatus = stopped ? 'stopped' : sessionStatus
   const sessionTone = {
     pending: 'pending',
     processing: 'active',
@@ -300,7 +279,7 @@ function MonitorPage() {
             {isMonitorMockMode ? (
               <MockCamera streamStatus={streamStatus} />
             ) : streamStatus === 'error' || streamStatus === 'stopped' ? (
-              <StreamFallback status={streamStatus} />
+              <StreamFallback status={streamStatus} configured={Boolean(streamUrl)} />
             ) : (
               <>
                 {streamStatus === 'connecting' && (
@@ -312,6 +291,7 @@ function MonitorPage() {
                   </div>
                 )}
                 <img
+                  referrerPolicy="no-referrer"
                   alt="Luồng video do AI phân tích"
                   className="tv-monitor-stream-image"
                   onError={handleStreamError}
@@ -327,7 +307,7 @@ function MonitorPage() {
               <span className="tv-monitor-controls__mark"><Waypoints aria-hidden="true" size={17} /></span>
               <div>
                 <p>Điều khiển phiên</p>
-                <span>{isMonitorMockMode ? 'Môi trường mô phỏng' : 'Phiên đang được giám sát'}</span>
+                <span>{stopped ? 'Lượt xử lý đã dừng' : isMonitorMockMode ? 'Môi trường mô phỏng' : 'Phiên đang được giám sát'}</span>
               </div>
             </div>
             <div className="tv-monitor-controls__actions">
@@ -341,12 +321,12 @@ function MonitorPage() {
               </button>
               <button
                 className="tv-monitor-button tv-monitor-button--stop"
-                disabled={isStopping || sessionStatus === 'stopped'}
+                disabled={isStopping || stopped}
                 onClick={handleStop}
                 type="button"
               >
                 {isStopping ? <RefreshCw aria-hidden="true" className="animate-spin" size={16} /> : <Square aria-hidden="true" size={15} />}
-                {isStopping ? 'Đang dừng...' : 'Dừng xử lý'}
+                {isStopping ? 'Đang dừng...' : stopped ? 'Đã dừng' : 'Dừng xử lý'}
               </button>
             </div>
           </div>
@@ -368,7 +348,7 @@ function MonitorPage() {
           {socketStatus === 'disconnected' && (
             <div className="tv-monitor-socket-notice">
               <Unplug aria-hidden="true" size={15} />
-              <span>Kết nối gián đoạn. Cảnh báo đã nhận vẫn được giữ.</span>
+              <span>{services.socket ? 'Kết nối gián đoạn. Cảnh báo đã nhận vẫn được giữ.' : 'Chưa cấu hình địa chỉ Socket.IO hợp lệ.'}</span>
             </div>
           )}
 
@@ -438,7 +418,7 @@ function MockCamera({ streamStatus }) {
   )
 }
 
-function StreamFallback({ status }) {
+function StreamFallback({ status, configured }) {
   return (
     <div className="tv-monitor-stream-fallback">
       <span><VideoOff aria-hidden="true" size={25} /></span>
@@ -448,34 +428,33 @@ function StreamFallback({ status }) {
       <small>
         {status === 'stopped'
           ? 'Phiên đã dừng và luồng không còn được hiển thị.'
-          : 'Kiểm tra kết nối AI Worker và Backend.'}
+          : configured ? 'Kiểm tra kết nối AI Worker và Backend.' : 'Thiếu hoặc sai địa chỉ luồng video. Hãy kiểm tra VITE_STREAM_BASE_URL.'}
       </small>
     </div>
   )
 }
 
 const ViolationCard = memo(function ViolationCard({ item, isNew }) {
+  const { plate, fine, repeatCount } = getViolationDetails(item)
   const meta = VIOLATION_META[item.violationType] || {
-    label: 'Vi phạm khác',
     badge: 'border-slate-400/20 bg-slate-400/[0.08] text-slate-300',
-    tone: 'other',
     icon: AlertTriangle,
   }
+  const label = violationLabels[item.violationType] || 'Vi phạm khác'
+  const tone = violationTones[item.violationType] || 'other'
   const Icon = meta.icon
-  const cropUrl = item.cropImageUrl
-    ? (item.cropImageUrl.startsWith('http')
-      ? item.cropImageUrl
-      : `http://localhost:5000${item.cropImageUrl.startsWith('/') ? '' : '/'}${item.cropImageUrl}`)
-    : '/mock/evidence-placeholder.svg'
+  const time = videoSeconds(item.timestampInVideo)
+  const cropUrl = services.mediaUrl(item.cropImageUrl) || '/mock/evidence-placeholder.svg'
 
   return (
     <article
-      className={`tv-monitor-event tv-monitor-event--${meta.tone}`}
+      className={`tv-monitor-event tv-monitor-event--${tone}`}
       data-new={isNew || undefined}
     >
       <div className="tv-monitor-event__image-frame">
         <img
-          alt={`Ảnh bằng chứng ${meta.label}`}
+          referrerPolicy="no-referrer"
+          alt={`Ảnh bằng chứng ${label}`}
           className="tv-monitor-event__image"
           decoding="async"
           loading="lazy"
@@ -488,25 +467,35 @@ const ViolationCard = memo(function ViolationCard({ item, isNew }) {
 
       <div className="tv-monitor-event__body">
         <div className="tv-monitor-event__topline">
+          <strong className="tv-monitor-event__plate" data-unknown={!plate || undefined}>
+            {plate ?? 'Chưa rõ biển'}
+          </strong>
+          <span>{vehicleLabels[vehicleCode(item.vehicleType)] || item.vehicleType || 'Phương tiện khác'}</span>
+        </div>
+        <div className="tv-monitor-event__violation">
           <span className={`tv-monitor-event__badge ${meta.badge}`}>
             <Icon aria-hidden="true" size={13} />
-            <span className="tv-monitor-event__badge-label">{meta.label}</span>
+            <span className="tv-monitor-event__badge-label">{label}</span>
           </span>
-          <time>
-            {Number.isFinite(Number(item.timestampInVideo))
-              ? `${Number(item.timestampInVideo).toFixed(1)} giây`
-              : 'Không rõ'}
-          </time>
-        </div>
-        <div className="tv-monitor-event__vehicle">
-          <span>{VEHICLE_LABELS[item.vehicleType] || item.vehicleType || 'Phương tiện khác'}</span>
           {item.violationType === 'SPEEDING' && item.recordedSpeed != null && item.speedLimit != null && (
             <strong>{item.recordedSpeed} / {item.speedLimit} km/h</strong>
           )}
         </div>
+        <div className="tv-monitor-event__penalty">
+          {fine === null ? (
+            <span>Chưa xác định mức phạt</span>
+          ) : (
+            <span className="tv-monitor-event__fine"><span className="sr-only">Mức phạt </span>{fine}</span>
+          )}
+          {repeatCount !== null && (
+            <span className="tv-monitor-event__repeat">Tái phạm lần {repeatCount}</span>
+          )}
+        </div>
         <div className="tv-monitor-event__metadata">
-          <span>Track ID</span>
-          <code>{item.trackId || 'Không rõ'}</code>
+          <span>Track ID <code>{item.trackId ?? 'Không rõ'}</code></span>
+          {time === null
+            ? <span>Chưa xác định</span>
+            : <time dateTime={`PT${time}S`}>{time.toFixed(1)} giây</time>}
         </div>
       </div>
     </article>

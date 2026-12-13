@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, LockKeyhole, Mail, UserRound } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import axiosClient from '../api/axiosClient.js'
@@ -13,8 +13,12 @@ function RegisterPage() {
   const [errorMessage, setErrorMessage] = useState('')
   const [isLoading, setIsLoading] = useState(false)
 
+  const pending = useRef(null)
+  useEffect(() => () => pending.current?.abort(), [])
+
   async function handleSubmit(event) {
     event.preventDefault()
+    if (pending.current) return
     setErrorMessage('')
 
     const normalizedName = fullName.trim()
@@ -36,24 +40,27 @@ function RegisterPage() {
       return
     }
 
+    const controller = new AbortController()
+    pending.current = controller
     setIsLoading(true)
     try {
-      const { data } = await axiosClient.post('/auth/register', {
+      await axiosClient.post('/auth/register', {
         fullName: normalizedName,
         email: normalizedEmail,
         password,
-      })
+      }, { signal: controller.signal })
+      if (controller.signal.aborted) return
 
       navigate('/login', {
         replace: true,
-        state: {
-          successMessage: data?.message || 'Đăng ký thành công. Vui lòng đăng nhập.',
-        },
+        state: { registered: true },
       })
     } catch (error) {
+      if (controller.signal.aborted) return
       setErrorMessage(error.message || 'Đăng ký thất bại. Vui lòng thử lại.')
     } finally {
-      setIsLoading(false)
+      pending.current = null
+      if (!controller.signal.aborted) setIsLoading(false)
     }
   }
 

@@ -1,82 +1,105 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Eye, ImageOff, RotateCcw, Search, X } from 'lucide-react'
-import { getViolations, isMockMode } from '../services/dashboardService.js'
-
-const vehicleLabels = {
-  motorbike: 'Xe máy',
-  car: 'Ô tô',
-  truck: 'Xe tải',
-  bus: 'Xe buýt',
-}
-
-const vehicleStyles = {
-  motorbike: 'tv-vehicle-badge--motorbike',
-  car: 'tv-vehicle-badge--car',
-  truck: 'tv-vehicle-badge--truck',
-  bus: 'tv-vehicle-badge--bus',
-}
-
-const violationLabels = {
-  RED_LIGHT: 'Vượt đèn đỏ',
-  WRONG_LANE: 'Đi sai làn',
-  WRONG_WAY: 'Đi ngược chiều',
-  SPEEDING: 'Chạy quá tốc độ',
-}
-
-const violationStyles = {
-  RED_LIGHT: 'tv-violation-badge--red-light',
-  WRONG_LANE: 'tv-violation-badge--wrong-lane',
-  WRONG_WAY: 'tv-violation-badge--wrong-way',
-  SPEEDING: 'tv-violation-badge--speeding',
-}
+import { FileSpreadsheet, Layers, List, LoaderCircle, RotateCcw, Search } from 'lucide-react'
+import { getViolationBundles } from '../api/violationApi.js'
+import ViolationRecords from '../components/ViolationRecords.jsx'
+import { getViolationsPage, isMockMode } from '../services/dashboardService.js'
+import { loadHistoryPages } from '../services/violationPages.js'
+import {
+  filterHistory, inHistorySession, normalizeViolation, readBundle, vehicleLabels, violationLabels,
+} from '../utils/violation.js'
 
 function ViolationsPage() {
   const [searchParams] = useSearchParams()
-  const [items, setItems] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const sessionId = searchParams.get('sessionId') || ''
+  return <ViolationHistory key={sessionId} sessionId={sessionId} />
+}
+
+function useHistoryData(sessionId, grouped) {
+  const mode = grouped ? 'bundles' : 'violations'
+  const [cache, setCache] = useState({})
+  const result = cache[mode]
+  const waiting = grouped && isMockMode
+
+  useEffect(() => {
+    if (result || waiting) return
+    const controller = new AbortController()
+    const request = grouped ? getViolationBundles : getViolationsPage
+    const normalize = grouped ? readBundle : normalizeViolation
+    async function load() {
+      let next
+      try {
+        const rows = await loadHistoryPages(request, mode, sessionId, controller.signal)
+        const items = rows.map(normalize).filter(item => inHistorySession(item, sessionId))
+        next = { status: 'ready', items }
+      } catch (error) {
+        const unsupported = grouped && [404, 405, 501].includes(error.response?.status)
+        next = { status: unsupported ? 'waiting' : 'error' }
+      }
+      if (!controller.signal.aborted) setCache(current => ({ ...current, [mode]: next }))
+    }
+    load()
+    return () => controller.abort()
+  }, [grouped, mode, result, sessionId, waiting])
+
+  return {
+    status: waiting ? 'waiting' : result?.status ?? 'loading',
+    items: result?.items,
+    invalidate: () => setCache({}),
+    retry: () => setCache(current => ({ ...current, [mode]: undefined })),
+  }
+}
+
+function ViolationHistory({ sessionId }) {
+  const [grouped, setGrouped] = useState(false)
   const [search, setSearch] = useState('')
   const [vehicleType, setVehicleType] = useState('')
   const [violationType, setViolationType] = useState('')
-  const [selected, setSelected] = useState(null)
-  const sessionId = searchParams.get('sessionId') || ''
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState(false)
+  const [notice, setNotice] = useState('')
+  const switchRef = useRef(null)
+  const { status, items, retry, invalidate } = useHistoryData(sessionId, grouped)
+  const filtered = useMemo(() => filterHistory(items ?? [], {
+    sessionId, search, vehicleType, violationType,
+  }), [items, sessionId, search, vehicleType, violationType])
 
-  useEffect(() => {
-    let active = true
-    async function load() {
-      setLoading(true)
-      setError('')
-      try {
-        const data = await getViolations({ sessionId })
-        if (active) setItems(data)
-      } catch (requestError) {
-        if (active) setError(requestError.message || 'Không thể tải danh sách vi phạm.')
-      } finally {
-        if (active) setLoading(false)
-      }
-    }
-    load()
-    return () => { active = false }
-  }, [sessionId])
+  const blockedGroup = grouped && filtered.some(group => group.issue)
+  const count = items && filtered.length < items.length
+    ? `${filtered.length} / ${items.length}`
+    : filtered.length
 
-  const filtered = useMemo(() => items.filter((item) => {
-    if (vehicleType && item.vehicleType !== vehicleType) return false
-    if (violationType && item.violationType !== violationType) return false
-    const needle = search.trim().toLowerCase()
-    if (!needle) return true
-    return [
-      item.trackId,
-      item.sessionId,
-      vehicleLabels[item.vehicleType],
-      violationLabels[item.violationType],
-    ].some((value) => String(value || '').toLowerCase().includes(needle))
-  }), [items, search, vehicleType, violationType])
+  function reviewed(reviewStatus) {
+    setNotice(reviewStatus === 'VERIFIED' ? 'Đã duyệt biên bản.' : 'Đã từ chối biên bản.')
+    // Tải lại chế độ đang xem. Chế độ còn lại sẽ lấy dữ liệu mới khi mở.
+    invalidate()
+    requestAnimationFrame(() => switchRef.current?.querySelector('[aria-pressed="true"]')?.focus())
+  }
+
+  function changeView(nextGrouped) {
+    setNotice('')
+    setGrouped(nextGrouped)
+    setExportError(false)
+  }
 
   function clearFilters() {
     setSearch('')
     setVehicleType('')
     setViolationType('')
+  }
+
+  async function exportExcel() {
+    if (!filtered.length || exporting || blockedGroup) return
+    setExportError(false)
+    setExporting(true)
+    try {
+      const { downloadViolationWorkbook } = await import('../utils/violationExcel.js')
+      downloadViolationWorkbook(filtered, grouped)
+    } catch {
+      setExportError(true)
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
@@ -86,121 +109,78 @@ function ViolationsPage() {
           <p className="tv-management-kicker">Sự kiện giao thông</p>
           <h2 className="tv-management-title">Lịch sử vi phạm</h2>
           <p className="tv-management-description">
-            Tra cứu phương tiện và bằng chứng theo từng sự kiện.
+            Tra cứu từng biên bản hoặc xem các lỗi trong cùng một lượt xe.
           </p>
         </div>
         <div className="tv-management-heading__meta">
           {sessionId && <span className="tv-context-chip">Phiên {sessionId}</span>}
           {isMockMode && <span className="tv-mode-badge">Dữ liệu mô phỏng</span>}
+          <button
+            className="tv-button tv-button-primary tv-history-export"
+            disabled={!filtered.length || exporting || blockedGroup}
+            onClick={exportExcel}
+            type="button"
+          >
+            {exporting ? <LoaderCircle className="motion-safe:animate-spin" size={17} /> : <FileSpreadsheet size={17} />}
+            {exporting ? 'Đang xuất Excel…' : 'Xuất Excel (.xlsx)'}
+          </button>
         </div>
       </header>
+      {blockedGroup && (
+        <div className="tv-state-error-panel" role="alert">
+          Không thể xuất toàn bộ kết quả. Hãy kiểm tra các nhóm có cảnh báo hoặc thu hẹp bộ lọc.
+          <button className="tv-evidence-button" type="button" onClick={retry}>Tải lại</button>
+        </div>
+      )}
+      {exportError && (
+        <div className="tv-state-error-panel" role="alert">
+          Không thể tạo tệp Excel. Vui lòng thử lại hoặc thu hẹp bộ lọc.
+        </div>
+      )}
 
-      <section aria-label="Bộ lọc vi phạm" className="tv-filter-panel">
+      <fieldset disabled={exporting} aria-label="Bộ lọc vi phạm" className="tv-filter-panel">
         <label className="tv-filter-field tv-filter-field--search">
           <span>Tìm kiếm</span>
           <span className="tv-filter-input-wrap">
             <Search aria-hidden="true" size={16} />
             <input
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Mã phương tiện, phiên hoặc loại vi phạm"
+              placeholder="Biển số, Track ID hoặc phiên"
+              type="search"
               value={search}
             />
           </span>
         </label>
-        <FilterSelect
-          label="Phương tiện"
-          value={vehicleType}
-          onChange={setVehicleType}
-          options={[
-            ['motorbike', 'Xe máy'],
-            ['car', 'Ô tô'],
-            ['truck', 'Xe tải'],
-            ['bus', 'Xe buýt'],
-          ]}
-        />
-        <FilterSelect
-          label="Loại vi phạm"
-          value={violationType}
-          onChange={setViolationType}
-          options={[
-            ['RED_LIGHT', 'Vượt đèn đỏ'],
-            ['WRONG_LANE', 'Đi sai làn'],
-            ['WRONG_WAY', 'Đi ngược chiều'],
-            ['SPEEDING', 'Chạy quá tốc độ'],
-          ]}
-        />
+        <FilterSelect label="Phương tiện" value={vehicleType} onChange={setVehicleType} options={Object.entries(vehicleLabels)} />
+        <FilterSelect label="Loại vi phạm" value={violationType} onChange={setViolationType} options={Object.entries(violationLabels)} />
         <button className="tv-filter-clear" onClick={clearFilters} type="button">
           <RotateCcw aria-hidden="true" size={15} />
-          <span>Xóa bộ lọc</span>
+          Xóa bộ lọc
         </button>
-      </section>
+      </fieldset>
 
-      {error && (
-        <div className="tv-state-error-panel" role="alert">
-          <span className="tv-state-error-panel__mark" aria-hidden="true">!</span>
-          <div>
-            <h3>Không thể tải lịch sử vi phạm</h3>
-            <p>{error}</p>
-          </div>
+      <div className="tv-history-switchbar">
+        <div ref={switchRef} className="tv-history-switch" role="group" aria-label="Chế độ xem lịch sử">
+          <button type="button" aria-pressed={!grouped} disabled={exporting} onClick={() => changeView(false)}>
+            <List aria-hidden="true" size={16} /> Danh sách biên bản
+          </button>
+          <button type="button" aria-pressed={grouped} disabled={exporting} onClick={() => changeView(true)}>
+            <Layers aria-hidden="true" size={16} /> Gom theo lượt xe
+          </button>
         </div>
-      )}
-
-      {loading ? (
-        <LoadingTable />
-      ) : error ? null : filtered.length === 0 ? (
-        <EmptyState hasUnfilteredItems={items.length > 0} />
+        <span role="status">
+          {items && `${count} ${grouped ? 'lượt xe' : 'biên bản'}`}
+        </span>
+      </div>
+      {notice && <p className="tv-review-notice" role="status">{notice}</p>}
+      {filtered.length ? (
+        <ViolationRecords
+          key={JSON.stringify([grouped, search, vehicleType, violationType])}
+          items={filtered} grouped={grouped} onReviewed={reviewed}
+        />
       ) : (
-        <section className="tv-violation-table-panel">
-          <header className="tv-table-panel-heading">
-            <div>
-              <h3>Các sự kiện đã ghi nhận</h3>
-              <p>{filtered.length === items.length ? `${items.length} sự kiện` : `${filtered.length} / ${items.length} sự kiện`}</p>
-            </div>
-            {sessionId && <span className="tv-context-chip">Đang lọc theo phiên</span>}
-          </header>
-          <div className="tv-violation-table-scroll">
-            <table className="tv-violation-table">
-              <thead>
-                <tr>
-                  <th scope="col">#</th>
-                  <th scope="col">Mã phương tiện</th>
-                  <th scope="col">Loại xe</th>
-                  <th scope="col">Vi phạm</th>
-                  <th scope="col">Thời điểm</th>
-                  <th scope="col">Mã phiên</th>
-                  <th scope="col"><span className="tv-sr-only">Thao tác</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((item, index) => (
-                  <tr key={`${item.trackId}-${item.sessionId}-${index}`}>
-                    <td className="tv-violation-table__index">{index + 1}</td>
-                    <td className="tv-violation-table__track">{item.trackId || 'Không rõ'}</td>
-                    <td><VehicleBadge type={item.vehicleType} /></td>
-                    <td><ViolationBadge type={item.violationType} /></td>
-                    <td className="tv-violation-table__timestamp">
-                      {Number.isFinite(Number(item.timestampInVideo)) ? `${Number(item.timestampInVideo).toFixed(1)} giây` : 'Không rõ'}
-                    </td>
-                    <td className="tv-violation-table__session" title={item.sessionId}>{item.sessionId || 'Không rõ'}</td>
-                    <td>
-                      <button
-                        className="tv-evidence-button"
-                        onClick={() => setSelected(item)}
-                        type="button"
-                      >
-                        <Eye aria-hidden="true" size={15} />
-                        <span>Xem bằng chứng</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <HistoryState status={status} grouped={grouped} hasItems={items?.length > 0} retry={retry} />
       )}
-
-      {selected && <EvidenceModal item={selected} onClose={() => setSelected(null)} />}
     </div>
   )
 }
@@ -219,109 +199,49 @@ function FilterSelect({ label, value, onChange, options }) {
   )
 }
 
-function VehicleBadge({ type }) {
-  const label = vehicleLabels[type] || type || 'Không rõ'
-  return <span className={`tv-vehicle-badge ${vehicleStyles[type] || ''}`}>{label}</span>
-}
-
-function ViolationBadge({ type }) {
-  const label = violationLabels[type] || 'Vi phạm khác'
-  return <span className={`tv-violation-badge ${violationStyles[type] || 'tv-violation-badge--other'}`}>{label}</span>
-}
-
-function EvidenceModal({ item, onClose }) {
-  const fullUrl = getEvidenceUrl(item.fullImageUrl)
-  const cropUrl = getEvidenceUrl(item.cropImageUrl)
-  const [fullError, setFullError] = useState(false)
-  const [cropError, setCropError] = useState(false)
-
-  return (
-    <div className="tv-dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="evidence-dialog-title">
-      <div className="tv-evidence-dialog">
-        <header className="tv-evidence-dialog__header">
-          <div>
-            <p className="tv-management-kicker">Bằng chứng sự kiện</p>
-            <h3 id="evidence-dialog-title">Phương tiện {item.trackId || 'không rõ'}</h3>
-          </div>
-          <button aria-label="Đóng" className="tv-icon-button" onClick={onClose} type="button">
-            <X aria-hidden="true" size={19} />
-          </button>
-        </header>
-        <div className="tv-evidence-dialog__images">
-          <EvidenceImage
-            label="Ảnh toàn cảnh"
-            src={fullError ? '/mock/evidence-placeholder.svg' : fullUrl}
-            onError={() => setFullError(true)}
-          />
-          <EvidenceImage
-            label="Ảnh cắt phương tiện"
-            src={cropError ? '/mock/evidence-placeholder.svg' : cropUrl}
-            onError={() => setCropError(true)}
-          />
+function HistoryState({ status, grouped, hasItems, retry }) {
+  const subject = grouped ? 'nhóm vi phạm' : 'danh sách biên bản'
+  if (status === 'loading') {
+    return (
+      <section className="tv-violation-table-panel" role="status">
+        <p className="px-4 pt-4 text-sm text-traffic-secondary">Đang tải {subject}…</p>
+        {[1, 2, 3].map(key => <div key={key} className={`tv-loading-row ${grouped ? 'h-32' : ''}`} />)}
+      </section>
+    )
+  }
+  if (status === 'error') {
+    return (
+      <div className="tv-state-error-panel" role="alert">
+        <span className="tv-state-error-panel__mark" aria-hidden="true">!</span>
+        <div>
+          <h3>Không thể tải {subject}</h3>
+          <p>Chưa nhận đủ dữ liệu hợp lệ để hiển thị hoặc xuất Excel.</p>
+          <button className="tv-evidence-button mt-3" type="button" onClick={retry}>Thử lại</button>
         </div>
-        <section aria-label="Thông tin vi phạm" className="tv-evidence-details">
-          <Info label="Loại vi phạm"><ViolationBadge type={item.violationType} /></Info>
-          <Info label="Phương tiện"><VehicleBadge type={item.vehicleType} /></Info>
-          <Info label="Thời điểm" value={Number.isFinite(Number(item.timestampInVideo)) ? `${Number(item.timestampInVideo).toFixed(1)} giây` : 'Không rõ'} />
-          <Info label="Mã phiên" value={item.sessionId || 'Không rõ'} />
-        </section>
       </div>
-    </div>
-  )
-}
-
-function EvidenceImage({ label, src, onError }) {
+    )
+  }
+  const waiting = status === 'waiting'
+  const Icon = grouped ? Layers : List
+  let title = grouped ? 'Chưa có lượt xe nào mắc từ hai lỗi' : 'Chưa có biên bản'
+  let message = 'Chưa ghi nhận vi phạm trong phạm vi này.'
+  if (waiting) {
+    title = 'Gom theo lượt xe đang chờ tích hợp'
+    message = isMockMode
+      ? 'Chế độ mô phỏng chưa có dữ liệu nhóm. Bạn vẫn có thể xem danh sách biên bản.'
+      : 'Máy chủ chưa hỗ trợ nhóm vi phạm. Bạn vẫn có thể xem danh sách biên bản.'
+  } else if (hasItems) {
+    title = grouped ? 'Không tìm thấy nhóm phù hợp' : 'Không tìm thấy biên bản phù hợp'
+    message = 'Thử thay đổi từ khóa hoặc bộ lọc.'
+  } else if (grouped) {
+    message = 'Mỗi nhóm gồm các lỗi của cùng một lượt xe trong một video.'
+  }
   return (
-    <figure className="tv-evidence-media">
-      <figcaption>{label}</figcaption>
-      <button
-        aria-label={`Mở ${label} kích thước đầy đủ`}
-        className="tv-evidence-media__image"
-        onClick={() => window.open(src, '_blank', 'noopener,noreferrer')}
-        type="button"
-      >
-        <img alt={label} onError={onError} src={src} />
-      </button>
-    </figure>
-  )
-}
-
-function getEvidenceUrl(path) {
-  if (!path) return '/mock/evidence-placeholder.svg'
-  if (path.startsWith('http')) return path
-  return `http://localhost:5000${path.startsWith('/') ? '' : '/'}${path}`
-}
-
-function Info({ label, value, children }) {
-  return (
-    <div className="tv-evidence-details__item">
-      <p>{label}</p>
-      <div>{children || value}</div>
-    </div>
-  )
-}
-
-function LoadingTable() {
-  return (
-    <section className="tv-violation-table-panel" aria-label="Đang tải vi phạm" role="status">
-      <div className="tv-loading-row" />
-      <div className="tv-loading-row" />
-      <div className="tv-loading-row" />
-      <div className="tv-loading-row" />
-    </section>
-  )
-}
-
-function EmptyState({ hasUnfilteredItems }) {
-  return (
-    <div className="tv-empty-state">
-      <span className="tv-empty-state__icon"><ImageOff aria-hidden="true" size={22} /></span>
-      <h3>{hasUnfilteredItems ? 'Không tìm thấy vi phạm phù hợp' : 'Chưa có vi phạm'}</h3>
-      <p>
-        {hasUnfilteredItems
-          ? 'Thử thay đổi từ khóa hoặc bộ lọc để xem thêm sự kiện.'
-          : 'Chưa có sự kiện vi phạm nào được ghi nhận trong phạm vi này.'}
-      </p>
+    <div className="tv-empty-state" role="status">
+      <span className="tv-empty-state__icon"><Icon aria-hidden="true" size={22} /></span>
+      <h3>{title}</h3>
+      <p>{message}</p>
+      {waiting && !isMockMode && <button className="tv-evidence-button mt-3" type="button" onClick={retry}>Thử lại</button>}
     </div>
   )
 }

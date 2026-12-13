@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { LoaderCircle, LockKeyhole, Mail } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { LoaderCircle, LockKeyhole, Mail, Search } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import axiosClient from '../api/axiosClient.js'
 import AuthPageShell from '../components/AuthPageShell.jsx'
@@ -12,10 +12,14 @@ function LoginPage() {
   const [password, setPassword] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  const successMessage = location.state?.successMessage
+  const successMessage = location.state?.registered === true && 'Đăng ký thành công. Vui lòng đăng nhập.'
+
+  const pending = useRef(null)
+  useEffect(() => () => pending.current?.abort(), [])
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (pending.current) return
     setErrorMessage('')
 
     const normalizedEmail = email.trim()
@@ -29,23 +33,24 @@ function LoginPage() {
       return
     }
 
+    const controller = new AbortController()
+    pending.current = controller
     setIsLoading(true)
     try {
       const { data } = await axiosClient.post('/auth/login', {
         email: normalizedEmail,
         password,
-      })
+      }, { signal: controller.signal })
+      if (controller.signal.aborted) return
 
-      if (!data?.token || !data?.user) {
-        throw new Error('Dữ liệu đăng nhập trả về không hợp lệ. Vui lòng liên hệ quản trị viên.')
-      }
-
-      saveAuth(data.token, data.user)
+      saveAuth(data?.token, data?.user)
       navigate('/dashboard', { replace: true })
     } catch (error) {
+      if (controller.signal.aborted) return
       setErrorMessage(error.message || 'Đăng nhập thất bại. Vui lòng thử lại.')
     } finally {
-      setIsLoading(false)
+      pending.current = null
+      if (!controller.signal.aborted) setIsLoading(false)
     }
   }
 
@@ -111,6 +116,12 @@ function LoginPage() {
           Tạo tài khoản
         </Link>
       </p>
+      <Link
+        to="/tra-cuu"
+        className="tv-button tv-button-secondary mt-5 w-full text-traffic-accent"
+      >
+        <Search size={16} aria-hidden="true" /> Tra cứu phạt nguội
+      </Link>
     </AuthPageShell>
   )
 }

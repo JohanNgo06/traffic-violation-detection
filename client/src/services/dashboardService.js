@@ -1,7 +1,8 @@
 import axiosClient from '../api/axiosClient.js'
+import { isMockMode } from '../api/apiConfig.js'
+import { loadDashboardRows, readDashboardViolations, readSessions } from './dashboardData.js'
 
-export const isMockMode =
-  String(import.meta.env.VITE_USE_MOCK_API).toLowerCase() !== 'false'
+export { isMockMode }
 
 const mockSessions = [
   {
@@ -38,16 +39,38 @@ const mockViolations = [
   { sessionId: 'mock-session-003', trackId: 'TRACK_008', vehicleType: 'bus', violationType: 'WRONG_WAY', timestampInVideo: 70.8, fullImageUrl: '', cropImageUrl: '' },
 ]
 
-export async function getSessions() {
+async function getSessionsPage(params, signal) {
   if (isMockMode) {
     await new Promise((resolve) => setTimeout(resolve, 450))
     return mockSessions.map((item) => ({ ...item }))
   }
-  const { data } = await axiosClient.get('/sessions')
-  return Array.isArray(data) ? data : data?.sessions || []
+  const { data } = await axiosClient.get('/sessions', { params, signal })
+  return data
 }
 
-export async function getViolations(params = {}) {
+export async function getSessions(signal) {
+  return readSessions(await getSessionsPage({}, signal))
+}
+
+export async function getDashboardData(signal) {
+  // Khi một nhánh lỗi, dừng cả nhánh còn lại, kể cả khi đang lấy trang kế tiếp.
+  const requests = new AbortController()
+  const cancel = () => requests.abort()
+  signal?.throwIfAborted()
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    const [sessions, violations] = await Promise.all([
+      loadDashboardRows(getSessionsPage, 'sessions', requests.signal),
+      loadDashboardRows(getViolationsPage, 'violations', requests.signal),
+    ])
+    return [readSessions(sessions), readDashboardViolations(violations)]
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+    cancel()
+  }
+}
+
+export async function getViolationsPage(params = {}, signal) {
   if (isMockMode) {
     await new Promise((resolve) => setTimeout(resolve, 450))
     return mockViolations.filter((item) => {
@@ -57,8 +80,8 @@ export async function getViolations(params = {}) {
       return true
     }).map((item) => ({ ...item }))
   }
-  const { data } = await axiosClient.get('/violations', { params })
-  return Array.isArray(data) ? data : data?.violations || []
+  const { data } = await axiosClient.get('/violations', { params, signal })
+  return data
 }
 
 export async function deleteSession(sessionId) {

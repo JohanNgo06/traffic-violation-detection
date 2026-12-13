@@ -1,39 +1,146 @@
-import { Search } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { LoaderCircle, LogIn, ScanLine, Search, TrafficCone, X } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { API_BASE_URL, isMockMode } from '../api/apiConfig.js'
+import { lookupByPlate } from '../api/publicApi.js'
+import PublicLookupResults from '../components/PublicLookupResults.jsx'
+import { lookupFailure, lookupPlate, plateLimit, publicLookupResult } from '../services/publicLookup.js'
+import atlasUrl from '../assets/public-atlas.svg?url'
+import './publicLookup.css'
 
-function PublicLookupPage() {
+function LookupForm({ value, onChange, onSubmit, busy, invalid, inputRef }) {
   return (
-    <main className="min-h-screen bg-traffic-bg px-5 py-6 text-traffic-primary sm:px-8 sm:py-8">
-      <div className="mx-auto max-w-[1200px]">
-        <header className="flex items-center justify-between border-b border-traffic-border pb-5">
-          <Link className="text-sm font-bold tracking-wide text-traffic-primary" to="/login">
-            Traffic Vision
-          </Link>
-          <Link
-            className="rounded-lg border border-traffic-border px-3 py-2 text-sm text-traffic-secondary transition-colors hover:border-traffic-accent/40 hover:text-traffic-primary"
-            to="/login"
-          >
-            Đăng nhập
-          </Link>
-        </header>
-
-        <section className="mt-16 max-w-2xl rounded-2xl border border-traffic-border bg-traffic-surface p-6 shadow-[0_20px_50px_rgba(0,0,0,0.2)] sm:mt-24 sm:p-9">
-          <span className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl border border-traffic-accent/25 bg-traffic-accent/[0.08] text-traffic-accent">
-            <Search aria-hidden="true" size={20} />
-          </span>
-          <p className="mb-2 text-xs font-semibold text-traffic-accent">Tra cứu phương tiện</p>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Tra cứu công khai</h1>
-          <p className="mt-3 max-w-xl text-sm leading-6 text-traffic-secondary">
-            Trang nền tảng cho tra cứu thông tin vi phạm theo biển số.
-          </p>
-          <div className="mt-7 border-t border-traffic-border pt-5 text-sm leading-6 text-traffic-secondary">
-            Backend hiện chưa cung cấp endpoint <code className="text-traffic-primary">/api/public/lookup</code>;
-            chức năng tra cứu chưa khả dụng.
-          </div>
-        </section>
+    <form className="tv-lookup-form" role="search" onSubmit={onSubmit}>
+      <label className="sr-only" htmlFor="public-plate">Biển số xe</label>
+      <div className="tv-lookup-box">
+        <div className="tv-lookup-input">
+          <ScanLine size={27} aria-hidden="true" strokeWidth={1.7} />
+          <input
+            id="public-plate" ref={inputRef} type="text" autoComplete="off"
+            maxLength={plateLimit} autoCapitalize="characters" spellCheck={false}
+            autoCorrect="off" enterKeyHint="search" value={value}
+            aria-invalid={invalid} aria-describedby="plate-help"
+            placeholder="Nhập biển số xe"
+            onChange={event => onChange(event.target.value)}
+          />
+          {value && (
+            <button type="button" aria-label="Xóa biển số" onClick={() => {
+              onChange('')
+              inputRef.current.focus()
+            }}><X size={18} /></button>
+          )}
+        </div>
+        <button className="tv-lookup-submit" type="submit" disabled={busy}>
+          {busy ? <LoaderCircle size={20} aria-hidden="true" /> : <Search size={20} aria-hidden="true" />}
+          {busy ? 'Đang tra cứu…' : 'Tra cứu vi phạm'}
+        </button>
       </div>
-    </main>
+      {invalid ? (
+        <p id="plate-help" role="alert">Hãy nhập biển số hợp lệ, tối đa {plateLimit} ký tự. Không dùng UNKNOWN.</p>
+      ) : (
+        <p id="plate-help">Chấp nhận chữ thường, dấu chấm và dấu gạch ngang.</p>
+      )}
+    </form>
   )
 }
 
-export default PublicLookupPage
+export default function PublicLookupPage() {
+  const [params, setParams] = useSearchParams()
+  const [value, setValue] = useState('')
+  const [result, setResult] = useState(null)
+  const [invalid, setInvalid] = useState(false)
+  const current = useRef(null)
+  const input = useRef(null)
+  const output = useRef(null)
+  const busy = result?.state === 'loading'
+
+  const search = useCallback(async raw => {
+    const plate = lookupPlate(raw)
+    if (plate && current.current?.plate === plate) return
+    current.current?.controller.abort()
+    setInvalid(!plate)
+    if (!plate) {
+      setResult(null)
+      input.current?.focus()
+      return
+    }
+    setValue(plate)
+    if (isMockMode) {
+      setResult({ state: 'mock' })
+      return
+    }
+    const controller = new AbortController()
+    current.current = { plate, controller }
+    setResult({ state: 'loading' })
+    try {
+      const data = await lookupByPlate(plate, controller.signal)
+      if (controller.signal.aborted) return
+      setResult(publicLookupResult(data, plate, API_BASE_URL))
+    } catch (error) {
+      if (!controller.signal.aborted) setResult({ state: API_BASE_URL ? lookupFailure(error) : 'configuration' })
+    } finally {
+      if (current.current?.controller === controller) current.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!params.has('plate')) return
+    const values = params.getAll('plate')
+    // Hủy lần lên lịch đầu khi StrictMode kiểm tra lại effect.
+    const timer = setTimeout(() => search(values.length === 1 ? values[0] : ''), 0)
+    return () => clearTimeout(timer)
+  }, [params, search])
+
+  useEffect(() => () => current.current?.controller.abort(), [])
+
+  useEffect(() => {
+    if (!result || busy) return
+    output.current?.focus({ preventScroll: true })
+    output.current?.scrollIntoView({ block: 'nearest' })
+  }, [result, busy])
+
+  function edit(next) {
+    current.current?.controller.abort()
+    current.current = null
+    setValue(next)
+    setInvalid(false)
+    setResult(null)
+    // Xóa biển trong liên kết PDF khi sửa. Không lưu lịch sử tra cứu vào URL.
+    if (params.has('plate')) setParams({}, { replace: true })
+  }
+
+  return (
+    <div className="tv-lookup" data-active={Boolean(result)}>
+      <header className="tv-lookup-header">
+        <div className="tv-lookup-brand">
+          <span><TrafficCone size={23} strokeWidth={1.8} aria-hidden="true" /></span>
+          Traffic Vision
+        </div>
+        <Link to="/login"><LogIn size={17} aria-hidden="true" />Đăng nhập</Link>
+      </header>
+
+      <main style={{ '--lookup-atlas': `url("${atlasUrl}")` }}>
+        <div className="tv-lookup-search">
+          <h1>Tra cứu phạt nguội</h1>
+          <p>Xem vi phạm theo biển số xe. <span>Không cần đăng nhập.</span></p>
+          <LookupForm value={value} onChange={edit} invalid={invalid} inputRef={input}
+            busy={busy} onSubmit={event => {
+              event.preventDefault()
+              if (!busy) search(value)
+            }} />
+        </div>
+        {result && (
+          <section className="tv-lookup-output" aria-label="Kết quả tra cứu" tabIndex={-1}
+            ref={output} aria-busy={busy}>
+            <PublicLookupResults result={result} />
+          </section>
+        )}
+      </main>
+
+      <footer className="tv-lookup-footer">
+        <strong>Traffic Vision</strong>
+        <p>Công cụ tra cứu phục vụ đồ án. Thông tin chỉ có giá trị tham khảo.</p>
+      </footer>
+    </div>
+  )
+}

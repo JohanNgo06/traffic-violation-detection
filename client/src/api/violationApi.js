@@ -1,3 +1,4 @@
+import { services } from './apiConfig.js'
 import axiosClient from './axiosClient.js'
 
 export async function updateViolation(id, data) {
@@ -8,14 +9,17 @@ export async function updateViolation(id, data) {
   return response
 }
 
-export async function getViolationBundles(params = {}) {
-  const { data } = await axiosClient.get('/violations/bundles', { params })
+export async function getViolationBundles(params = {}, signal) {
+  const { data } = await axiosClient.get('/violations/bundles', { params, signal })
   return data
 }
 
-export async function getViolationReport(id) {
+export async function getViolationReport(id, signal) {
   const { data } = await axiosClient.get(
     `/violations/${encodeURIComponent(id)}/report`,
+    { signal },
   )
   return data
 }
+
+export const getEvidenceUrl = services.mediaUrl

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CarFront,
@@ -28,6 +28,47 @@ const navigation = [
 function MainLayout() {
   const [isCollapsed, setIsCollapsed] = useState(false)
   const [isMobileOpen, setIsMobileOpen] = useState(false)
+  const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 64rem)').matches)
+  const openButton = useRef(null)
+  const closeButton = useRef(null)
+  const restoreFocus = useRef(false)
+
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 64rem)')
+    function update() {
+      setDesktop(media.matches)
+      if (media.matches) setIsMobileOpen(false)
+    }
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (isMobileOpen) {
+      restoreFocus.current = true
+      closeButton.current?.focus()
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false
+      if (!desktop) openButton.current?.focus()
+    }
+  }, [desktop, isMobileOpen])
+
+  function handleMenuKey(event) {
+    if (!isMobileOpen) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setIsMobileOpen(false)
+    } else if (event.key === 'Tab') {
+      const first = closeButton.current
+      const last = event.currentTarget.querySelector('nav a:last-child')
+      if (event.shiftKey ? event.target === first : event.target === last) {
+        event.preventDefault()
+        const target = event.shiftKey ? last : first
+        target?.focus()
+      }
+    }
+  }
+
   const navigate = useNavigate()
   const location = useLocation()
   const user = getStoredUser()
@@ -44,15 +85,18 @@ function MainLayout() {
   return (
     <div className="tv-app-shell min-h-screen bg-traffic-bg text-traffic-primary">
       {isMobileOpen && (
-        <button
-          aria-label="Đóng menu"
+        <div
+          aria-hidden="true"
           className="fixed inset-0 z-30 bg-[#02080b]/75 lg:hidden"
           onClick={() => setIsMobileOpen(false)}
-          type="button"
         />
       )}
 
       <aside
+        id="main-sidebar"
+        aria-label="Menu điều hướng"
+        inert={!desktop && !isMobileOpen}
+        onKeyDown={handleMenuKey}
         className={`tv-app-sidebar fixed inset-y-0 left-0 z-40 flex w-[272px] flex-col border-r border-traffic-border bg-traffic-surface shadow-[12px_0_32px_rgba(0,0,0,0.18)] transition-[transform,width] duration-200 motion-reduce:transition-none lg:shadow-none ${
           isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         } ${isCollapsed ? 'lg:w-[68px]' : 'lg:w-[232px]'}`}
@@ -74,6 +118,7 @@ function MainLayout() {
             )}
           </div>
           <button
+            ref={closeButton}
             aria-label="Đóng menu"
             className="tv-interactive rounded-lg p-2 text-traffic-secondary transition-colors hover:bg-white/[0.05] hover:text-traffic-primary lg:hidden"
             onClick={() => setIsMobileOpen(false)}
@@ -89,7 +134,7 @@ function MainLayout() {
           </div>
         )}
 
-        <nav aria-label="Điều hướng chính" className="flex-1 space-y-1 px-2.5">
+        <nav aria-label="Điều hướng chính" className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5 py-1 lg:py-0">
           {navigation.map(({ icon: Icon, label, path }) => (
             <NavLink
               aria-label={isCollapsed && !isMobileOpen ? label : undefined}
@@ -137,6 +182,7 @@ function MainLayout() {
       </aside>
 
       <div
+        inert={isMobileOpen}
         className={`min-h-screen transition-[padding] duration-200 motion-reduce:transition-none ${
           isCollapsed ? 'lg:pl-[68px]' : 'lg:pl-[232px]'
         }`}
@@ -144,6 +190,9 @@ function MainLayout() {
         <header className="tv-app-header sticky top-0 z-20 flex h-[68px] items-center justify-between border-b border-traffic-border bg-traffic-bg px-4 sm:px-6 xl:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
+              ref={openButton}
+              aria-controls="main-sidebar"
+              aria-expanded={isMobileOpen}
               aria-label="Mở menu"
               className="tv-interactive -ml-2 rounded-lg p-2 text-traffic-secondary transition-colors hover:bg-white/[0.05] hover:text-traffic-primary lg:hidden"
               onClick={() => setIsMobileOpen(true)}
@@ -171,7 +220,7 @@ function MainLayout() {
               <p className="max-w-48 truncate text-[13px] font-medium text-traffic-primary">
                 {user?.fullName || 'Người dùng'}
               </p>
-              <p className="mt-0.5 text-[11px] text-traffic-secondary">Quản trị viên</p>
+              <p className="mt-0.5 text-[11px] text-traffic-secondary">Tài khoản</p>
             </div>
             <div
               aria-label={`Người dùng ${user?.fullName || 'Người dùng'}`}

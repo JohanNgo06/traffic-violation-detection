@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import ViolationDialog from './ViolationDialog.jsx'
+import { services } from '../api/apiConfig.js'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -60,9 +62,11 @@ function stableJson(value) {
   }, {})
 }
 
-function RoiCanvas({ session, duration, onConfigChange }) {
+function RoiCanvas({ session, duration, onConfigChange, locked = false, localPreview, frameStatus, onFrameStatus }) {
+  const [frameAttempt, setFrameAttempt] = useState(0)
   const canvasRef = useRef(null)
   const dragRef = useRef(null)
+  const importRef = useRef(null)
   const fileInputRef = useRef(null)
   const skipClickRef = useRef(false)
   const completePolygonRef = useRef(null)
@@ -88,11 +92,10 @@ function RoiCanvas({ session, duration, onConfigChange }) {
     Number(session.height) > 0
   const width = Number(session.width) || 1280
   const height = Number(session.height) || 720
-  const imageUrl = session.firstFrameUrl
-    ? (session.firstFrameUrl.startsWith('http')
-      ? session.firstFrameUrl
-      : `http://localhost:5000${session.firstFrameUrl.startsWith('/') ? '' : '/'}${session.firstFrameUrl}`)
-    : ''
+  const imageUrl = services.mediaUrl(session.firstFrameUrl)
+  const canLoadFrame = Boolean(imageUrl && hasKnownFrameSize)
+  const frameReady = localPreview || (canLoadFrame && frameStatus === 'ready')
+  const frameFailed = !canLoadFrame || frameStatus === 'error'
 
   useEffect(() => {
     onConfigChange?.(config)
@@ -106,6 +109,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
   }, [width, height])
 
   function updateConfig(next) {
+    if (locked) return
     setConfig(typeof next === 'function' ? next : () => next)
   }
 
@@ -319,6 +323,8 @@ function RoiCanvas({ session, duration, onConfigChange }) {
     }
     setRoiMessage(null)
     if (tool !== 'lane') return
+    // Nút hoàn thành sẽ bị khóa khi xóa đa giác nháp sau khi đóng hộp thoại.
+    canvasRef.current?.focus({ preventScroll: true })
     setLaneEditor({
       index: null,
       laneName: '',
@@ -331,6 +337,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
   completePolygonRef.current = completePolygon
 
   useEffect(() => {
+    if (locked || !frameReady) return
     function handleKeyDown(event) {
       const target = event.target
       const isEditingText = target instanceof HTMLElement &&
@@ -358,7 +365,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [draftPolygon.length, laneEditor, tool])
+  }, [draftPolygon.length, laneEditor, tool, locked, frameReady])
 
   function handleDoubleClick(event) {
     event.preventDefault()
@@ -673,10 +680,14 @@ function RoiCanvas({ session, duration, onConfigChange }) {
     setRoiMessage({ type: 'success', text: 'Đã xuất cấu hình ROI dạng JSON.' })
   }
 
+  useEffect(() => () => { importRef.current = null }, [locked])
+
   async function importJson(event) {
+    if (locked) return
     const input = event.currentTarget
     const file = input.files?.[0]
     if (!file) return
+    importRef.current = file
 
     try {
       if (!file.name.toLowerCase().endsWith('.json')) {
@@ -686,6 +697,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
         throw new Error('Tệp cấu hình ROI vượt quá giới hạn 2 MB.')
       }
       const contents = await file.text()
+      if (importRef.current !== file || !input.isConnected || input.disabled || input.closest('[inert]')) return
       let parsed
       try {
         parsed = JSON.parse(contents)
@@ -808,12 +820,16 @@ function RoiCanvas({ session, duration, onConfigChange }) {
         text: `Đã nhập cấu hình ROI V2. Chưa lưu lên máy chủ.${warnings.length ? ` ${warnings.join(' ')}` : ''}`,
       })
     } catch (error) {
+      if (importRef.current !== file) return
       setRoiMessage({
         type: 'error',
         text: error instanceof Error ? error.message : 'Không thể đọc tệp JSON.',
       })
     } finally {
-      input.value = ''
+      if (importRef.current === file) {
+        importRef.current = null
+        input.value = ''
+      }
     }
   }
 
@@ -832,7 +848,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
       : []
 
   return (
-    <div className="tv-roi-tool">
+    <fieldset className="tv-roi-tool min-w-0" disabled={locked} inert={locked}>
       <div className="tv-roi-toolbar">
         <div aria-label="Công cụ vẽ ROI" className="tv-roi-tool-group" role="group">
           {tools.map(({ id, label, icon: Icon }) => (
@@ -885,6 +901,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
             accept=".json,application/json"
             aria-label="Chọn tệp cấu hình ROI JSON"
             className="sr-only"
+            tabIndex={-1}
             onChange={importJson}
             ref={fileInputRef}
             type="file"
@@ -926,17 +943,37 @@ function RoiCanvas({ session, duration, onConfigChange }) {
       <div className="tv-roi-workspace">
         <div className="tv-roi-stage">
           <div className="tv-roi-canvas-frame relative w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-black" style={{ aspectRatio: `${width}/${height}` }}>
-            {imageUrl ? (
+            {!localPreview && canLoadFrame && (
               <img
+                referrerPolicy="no-referrer"
+                key={frameAttempt}
                 alt="Khung hình đầu tiên của video"
                 className="absolute inset-0 h-full w-full object-fill"
                 draggable="false"
                 src={imageUrl}
+                onLoad={({ currentTarget }) => onFrameStatus(
+                  currentTarget.naturalWidth && currentTarget.naturalHeight ? 'ready' : 'error',
+                )}
+                onError={() => onFrameStatus('error')}
               />
-            ) : (
-              <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">Không có ảnh nền</div>
+            )}
+            {!frameReady && (
+              <div className="tv-roi-frame-message" role={frameFailed ? 'alert' : 'status'}>
+                {!canLoadFrame ? 'Thiếu ảnh hoặc kích thước khung hình. Hãy chọn lại video.' :
+                  frameFailed ? 'Không tải được khung hình. Cần có ảnh để vẽ và lưu ROI.' : 'Đang tải khung hình…'}
+                {canLoadFrame && frameFailed && (
+                  <button className="tv-upload-secondary" type="button" onClick={() => {
+                    onFrameStatus('loading')
+                    setFrameAttempt(value => value + 1)
+                  }}>
+                    Thử tải lại ảnh
+                  </button>
+                )}
+              </div>
             )}
             <canvas
+              inert={!frameReady}
+              hidden={!frameReady}
               className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
               aria-label="Canvas thiết lập vùng giám sát"
               onPointerCancel={handlePointerCancel}
@@ -946,7 +983,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
               onPointerUp={handlePointerUp}
               onClick={handleCanvasClick}
               onDoubleClick={handleDoubleClick}
-              tabIndex={0}
+              tabIndex={frameReady ? 0 : -1}
               ref={canvasRef}
             />
           </div>
@@ -971,6 +1008,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
               </button>
               <label className="tv-roi-law-toggle">
                 <input
+                  aria-label="Phân làn và ngược chiều"
                   checked={config.ruleStates.lanes}
                   onChange={(event) => updateConfig((current) => ({
                     ...current,
@@ -1004,7 +1042,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
                       >
                         <ArrowLeftRight aria-hidden="true" size={14} />
                       </button>
-                      <button onClick={() => editLane(index)} type="button">Sửa</button>
+                      <button aria-label={`Sửa làn ${lane.laneName}`} onClick={() => editLane(index)} type="button">Sửa</button>
                       <button aria-label={`Xóa ${lane.laneName}`} onClick={() => deleteLane(index)} type="button">
                         <Trash2 aria-hidden="true" size={14} />
                       </button>
@@ -1025,6 +1063,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
               </button>
               <label className="tv-roi-law-toggle">
                 <input
+                  aria-label="Vượt đèn đỏ"
                   checked={config.ruleStates.redLight}
                   onChange={(event) => updateConfig((current) => ({
                     ...current,
@@ -1149,6 +1188,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
               </button>
               <label className="tv-roi-law-toggle">
                 <input
+                  aria-label="Quá tốc độ"
                   checked={config.speedConfig.enabled}
                   onChange={(event) => updateConfig((current) => ({
                     ...current,
@@ -1186,7 +1226,7 @@ function RoiCanvas({ session, duration, onConfigChange }) {
           setEditor={setLaneEditor}
         />
       )}
-    </div>
+    </fieldset>
   )
 }
 
@@ -1206,6 +1246,8 @@ function NumberInput({ label, value, onChange }) {
 }
 
 function LaneEditor({ editor, onClose, onSave, setEditor }) {
+  const nameRef = useRef(null)
+
   function toggleVehicle(vehicle) {
     setEditor((current) => ({
       ...current,
@@ -1216,51 +1258,56 @@ function LaneEditor({ editor, onClose, onSave, setEditor }) {
   }
 
   return (
-    <div className="tv-roi-dialog-backdrop fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="roi-lane-dialog-title">
-      <div className="tv-roi-lane-dialog w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#0d1726] p-5 shadow-2xl">
-        <div className="tv-roi-lane-dialog__header mb-5 flex items-center justify-between">
-          <h3 id="roi-lane-dialog-title">{editor.index === null ? 'Thông tin làn đường' : 'Chỉnh sửa làn đường'}</h3>
-          <button aria-label="Đóng" className="tv-roi-dialog-close rounded-lg p-2 text-slate-500 hover:bg-white/[0.05]" onClick={onClose} type="button">
-            <X size={17} />
-          </button>
-        </div>
-        <label className="tv-roi-dialog-field">
-          Tên làn đường
-          <input
-            className="tv-roi-number-input"
-            onChange={(event) => setEditor((current) => ({ ...current, laneName: event.target.value }))}
-            value={editor.laneName}
-          />
-        </label>
-        <fieldset className="tv-roi-vehicle-fieldset mt-4">
-          <legend>Loại xe được phép</legend>
-          <div className="tv-roi-vehicle-options grid grid-cols-2 gap-2">
-            {VEHICLE_TYPES.map((vehicle) => (
-              <label className="tv-roi-vehicle-option flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-sm text-slate-300" key={vehicle}>
-                <input
-                  checked={editor.allowedVehicles.includes(vehicle)}
-                  onChange={() => toggleVehicle(vehicle)}
-                  type="checkbox"
-                />
-                {vehicle}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        <div className="tv-roi-lane-dialog__actions mt-5 flex justify-end gap-2">
-          <button className="tv-roi-dialog-cancel rounded-xl border border-white/[0.08] px-4 py-2.5 text-sm text-slate-400" onClick={onClose} type="button">Hủy</button>
-          <button
-            className="tv-roi-dialog-save rounded-xl bg-blue-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-            disabled={!editor.laneName.trim() || editor.allowedVehicles.length === 0}
-            onClick={onSave}
-            type="button"
-          >
-            Lưu làn
-          </button>
-        </div>
+    <ViolationDialog
+      className="tv-roi-lane-dialog"
+      titleId="roi-lane-dialog-title"
+      initialFocus={nameRef}
+      onDismiss={onClose}
+    >
+      <div className="tv-roi-lane-dialog__header mb-5 flex items-center justify-between">
+        <h3 id="roi-lane-dialog-title">{editor.index === null ? 'Thông tin làn đường' : 'Chỉnh sửa làn đường'}</h3>
+        <button aria-label="Đóng" className="tv-roi-dialog-close rounded-lg p-2 text-slate-500 hover:bg-white/[0.05]" onClick={onClose} type="button">
+          <X size={17} />
+        </button>
       </div>
-    </div>
+      <label className="tv-roi-dialog-field">
+        Tên làn đường
+        <input
+          className="tv-roi-number-input"
+          onChange={(event) => setEditor((current) => ({ ...current, laneName: event.target.value }))}
+          ref={nameRef}
+          value={editor.laneName}
+        />
+      </label>
+      <fieldset className="tv-roi-vehicle-fieldset mt-4">
+        <legend>Loại xe được phép</legend>
+        <div className="tv-roi-vehicle-options grid grid-cols-2 gap-2">
+          {VEHICLE_TYPES.map((vehicle) => (
+            <label className="tv-roi-vehicle-option flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-sm text-slate-300" key={vehicle}>
+              <input
+                checked={editor.allowedVehicles.includes(vehicle)}
+                onChange={() => toggleVehicle(vehicle)}
+                type="checkbox"
+              />
+              {vehicle}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="tv-roi-lane-dialog__actions mt-5 flex justify-end gap-2">
+        <button className="tv-roi-dialog-cancel rounded-xl border border-white/[0.08] px-4 py-2.5 text-sm text-slate-400" onClick={onClose} type="button">Hủy</button>
+        <button
+          className="tv-roi-dialog-save rounded-xl bg-blue-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+          disabled={!editor.laneName.trim() || editor.allowedVehicles.length === 0}
+          onClick={onSave}
+          type="button"
+        >
+          Lưu làn
+        </button>
+      </div>
+    </ViolationDialog>
   )
 }
 
-export default RoiCanvas
+// Đưa bản nháp lên UploadPage không cần vẽ lại cùng một cấu hình lần thứ hai.
+export default memo(RoiCanvas)

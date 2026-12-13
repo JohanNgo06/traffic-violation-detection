@@ -19,7 +19,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { getSessions, getViolations, isMockMode } from '../services/dashboardService.js'
+import { violationLabels } from '../utils/violation.js'
+import { vehicleDistribution, violationCounts } from '../services/dashboardData.js'
+import { getDashboardData, isMockMode } from '../services/dashboardService.js'
 
 const VIOLATION_COLORS = {
   RED_LIGHT: '#f87171',
@@ -33,58 +35,53 @@ const VEHICLE_COLORS = {
   car: '#70a9dd',
   truck: '#e5b85c',
   bus: '#b997d8',
+  unknown: '#abbac4',
 }
 
 function DashboardPage() {
   const [sessions, setSessions] = useState([])
   const [violations, setViolations] = useState([])
+  const [skipped, setSkipped] = useState(0)
+  const [attempt, setAttempt] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setLoading(true)
       setError('')
       try {
-        const [sessionData, violationData] = await Promise.all([getSessions(), getViolations()])
-        if (active) {
-          setSessions(sessionData)
-          setViolations(violationData)
+        const [sessionData, violationData] = await getDashboardData(signal)
+        if (!signal.aborted) {
+          setSessions(sessionData.items)
+          setViolations(violationData.items)
+          setSkipped(sessionData.skipped + violationData.skipped)
         }
       } catch (requestError) {
-        if (active) setError(requestError.message || 'Không thể tải dữ liệu tổng quan.')
+        if (!signal.aborted) setError(requestError.message || 'Không thể tải dữ liệu tổng quan.')
       } finally {
-        if (active) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       }
     }
     load()
-    return () => { active = false }
-  }, [])
+    return () => controller.abort()
+  }, [attempt])
 
-  const redLight = violations.filter((item) => item.violationType === 'RED_LIGHT').length
-  const laneAndWay = violations.filter((item) =>
-    item.violationType === 'WRONG_LANE' || item.violationType === 'WRONG_WAY',
-  ).length
-  const speeding = violations.filter((item) => item.violationType === 'SPEEDING').length
+  const counts = violationCounts(violations)
+  const redLight = counts.RED_LIGHT
+  const laneAndWay = counts.WRONG_LANE + counts.WRONG_WAY
+  const speeding = counts.SPEEDING
 
   const violationChart = [
-    { type: 'RED_LIGHT', name: 'Vượt đèn đỏ', shortName: 'Đèn đỏ', value: redLight },
-    { type: 'WRONG_LANE', name: 'Đi sai làn', shortName: 'Sai làn', value: violations.filter((item) => item.violationType === 'WRONG_LANE').length },
-    { type: 'WRONG_WAY', name: 'Đi ngược chiều', shortName: 'Ngược chiều', value: violations.filter((item) => item.violationType === 'WRONG_WAY').length },
-    { type: 'SPEEDING', name: 'Chạy quá tốc độ', shortName: 'Quá tốc độ', value: speeding },
+    { type: 'RED_LIGHT', name: violationLabels.RED_LIGHT, shortName: 'Đèn đỏ', value: counts.RED_LIGHT },
+    { type: 'WRONG_LANE', name: violationLabels.WRONG_LANE, shortName: 'Sai làn', value: counts.WRONG_LANE },
+    { type: 'WRONG_WAY', name: violationLabels.WRONG_WAY, shortName: 'Ngược chiều', value: counts.WRONG_WAY },
+    { type: 'SPEEDING', name: violationLabels.SPEEDING, shortName: 'Quá tốc độ', value: counts.SPEEDING },
   ]
 
-  const vehicleChart = [
-    ['motorbike', 'Xe máy'],
-    ['car', 'Ô tô'],
-    ['truck', 'Xe tải'],
-    ['bus', 'Xe buýt'],
-  ].map(([type, label]) => ({
-    type,
-    name: label,
-    value: violations.filter((item) => item.vehicleType === type).length,
-  })).filter((item) => item.value > 0)
+  const vehicleChart = vehicleDistribution(violations)
 
   const cards = [
     { label: 'Tổng video', value: sessions.length, icon: Video, tone: 'video' },
@@ -115,10 +112,20 @@ function DashboardPage() {
           <div>
             <h3>Không thể tải dữ liệu tổng quan</h3>
             <p>{error}</p>
+            <button type="button" className="tv-evidence-button mt-3" onClick={() => setAttempt(n => n + 1)}>Thử lại</button>
           </div>
         </div>
       ) : (
         <>
+          {skipped > 0 && (
+            <div className="tv-state-error-panel" role="alert">
+              <AlertTriangle aria-hidden="true" size={18} />
+              <div>
+                <h3>Dữ liệu chưa đầy đủ</h3>
+                <p>Thống kê chỉ tính các bản ghi hợp lệ. Đã bỏ qua {skipped} bản ghi lỗi.</p>
+              </div>
+            </div>
+          )}
           <section aria-label="Năm chỉ số tổng quan" className="tv-dashboard-overview">
             <article className="tv-dashboard-lead">
               <svg aria-hidden="true" className="tv-dashboard-lead__roads" viewBox="0 0 460 300" fill="none">
@@ -268,7 +275,7 @@ function DashboardPage() {
                         <span className="tv-dashboard-legend__name">{item.name}</span>
                         <span className="tv-dashboard-legend__values">
                           <strong>{item.value}</strong>
-                          <small>{vehicleTotal ? `${Math.round((item.value / vehicleTotal) * 100)}%` : '0%'}</small>
+                          {skipped === 0 && <small>{Math.round((item.value / vehicleTotal) * 100)}%</small>}
                         </span>
                       </li>
                     ))}

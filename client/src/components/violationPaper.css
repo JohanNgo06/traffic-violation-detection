@@ -1,0 +1,161 @@
+.tv-paper {
+  box-sizing: border-box;
+  width: min(100%, 210mm);
+  min-height: 297mm;
+  margin: 0 auto;
+  padding: 13mm 15mm;
+  background: white;
+  color: black;
+  color-scheme: light;
+  font: 12pt/1.32 "Times New Roman", "Liberation Serif", serif;
+  overflow-wrap: anywhere;
+}
+
+.tv-paper :is(p, dl, dd, h1, h2, h3, figure) {
+  margin: 0;
+}
+
+.tv-paper header {
+  text-align: center;
+}
+
+.tv-paper header > p:first-of-type {
+  font-weight: bold;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.tv-paper h1 {
+  margin: 5mm 0 1mm;
+  font-size: 16pt;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+.tv-paper h2 {
+  margin: 4mm 0 1mm;
+  font-size: 13pt;
+  font-weight: bold;
+  break-after: avoid;
+}
+
+.tv-paper h3 {
+  font-size: 12pt;
+  font-weight: bold;
+}
+
+.tv-paper .tv-paper-note {
+  margin: 3mm 0;
+  border-block: 1px solid #555;
+  padding: 2mm 0;
+  font-size: 11pt;
+  font-style: italic;
+}
+
+.tv-paper dl > div {
+  display: grid;
+  grid-template-columns: 47mm minmax(0, 1fr);
+  gap: 3mm;
+  padding: 0.55mm 0;
+  break-inside: avoid;
+}
+
+.tv-paper dt {
+  font-weight: bold;
+}
+
+.tv-paper-event {
+  border-top: 1px solid #777;
+  padding: 2mm 0 3mm;
+  break-inside: avoid;
+}
+
+.tv-paper-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4mm;
+  margin-top: 2mm;
+  break-inside: avoid;
+}
+
+.tv-paper figure {
+  text-align: center;
+  font-size: 10.5pt;
+  break-inside: avoid;
+}
+
+.tv-paper figure :is(img, p) {
+  display: block;
+  width: 100%;
+  height: 44mm;
+  object-fit: contain;
+}
+
+.tv-paper figure p {
+  display: grid;
+  place-items: center;
+  outline: 1px dashed #777;
+}
+
+.tv-paper figcaption {
+  margin-top: 1mm;
+}
+
+.tv-paper footer {
+  border-top: 1px solid black;
+  padding-top: 2mm;
+  break-inside: avoid;
+}
+
+.tv-paper footer p {
+  margin-top: 2mm;
+  font-size: 10.5pt;
+  font-style: italic;
+}
+
+.tv-paper a {
+  color: black;
+  text-decoration: underline;
+}
+
+@media screen and (max-width: 700px) {
+  .tv-paper {
+    padding: 1rem;
+    min-height: auto;
+    font-size: 0.92rem;
+  }
+
+  .tv-paper h1 {
+    font-size: 1.12rem;
+  }
+
+  .tv-paper dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .tv-paper-images {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@page {
+  size: A4 portrait;
+  margin: 13mm 15mm;
+}
+
+@media print {
+  html, body, .tv-paper {
+    width: auto;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    color: black;
+    color-scheme: light;
+    background: white;
+  }
+}

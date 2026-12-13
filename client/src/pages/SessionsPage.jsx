@@ -1,53 +1,93 @@
-import { useEffect, useState } from 'react'
+import { services } from '../api/apiConfig.js'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, Clapperboard, LoaderCircle, Trash2, X } from 'lucide-react'
 import { deleteSession, getSessions, isMockMode } from '../services/dashboardService.js'
 import { getSessionStatusLabel, normalizeSessionStatus } from '../utils/sessionStatus.js'
+import ListPager from '../components/ListPager.jsx'
+import ViolationDialog from '../components/ViolationDialog.jsx'
+
+const pageSize = 24
 
 function SessionsPage() {
   const navigate = useNavigate()
   const [sessions, setSessions] = useState([])
+  const [page, setPage] = useState(1)
+  const start = (page - 1) * pageSize
+  const [skipped, setSkipped] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [errorType, setErrorType] = useState('')
+  const [deleteError, setDeleteError] = useState('')
+  const deleting = useRef(false)
+  const list = useRef(null)
+  const heading = useRef(null)
+  const deletedIndex = useRef(null)
   const [deletingId, setDeletingId] = useState('')
   const [pendingDelete, setPendingDelete] = useState(null)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     async function load() {
       setLoading(true)
       setError('')
-      setErrorType('')
       try {
-        const data = await getSessions()
-        if (active) setSessions(data)
+        const data = await getSessions(controller.signal)
+        if (!controller.signal.aborted) {
+          setSessions(data.items)
+          setSkipped(data.skipped)
+        }
       } catch (requestError) {
-        if (active) {
-          setErrorType('load')
+        if (!controller.signal.aborted) {
           setError(requestError.message || 'Không thể tải danh sách video.')
         }
       } finally {
-        if (active) setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
     load()
-    return () => { active = false }
+    return () => {
+      controller.abort()
+      deleting.current = false
+    }
   }, [])
 
+  useLayoutEffect(() => {
+    if (deletedIndex.current == null) return
+    const buttons = list.current?.querySelectorAll('.tv-session-card__violations')
+    const target = buttons?.[Math.min(deletedIndex.current, buttons.length - 1)] ?? heading.current
+    target?.focus()
+    deletedIndex.current = null
+  }, [sessions])
+
   async function handleDelete(session) {
+    if (deleting.current) return
+    deleting.current = true
     setDeletingId(session._id)
-    setError('')
-    setErrorType('')
+    setDeleteError('')
     try {
-      await deleteSession(session._id)
-      setSessions((current) => current.filter((item) => item._id !== session._id))
+      const result = await deleteSession(session._id)
+      // API hiện trả message sau khi xóa phiên và các vi phạm liên quan.
+      if (!result || result.success === false ||
+          (result.success !== true && !(typeof result.message === 'string' && result.message.trim()))) {
+        throw new Error('Máy chủ chưa xác nhận xóa video. Hãy kiểm tra lại thư viện.')
+      }
+      if (!deleting.current) return
+      deletedIndex.current = sessions.indexOf(session) - start
+      if (start > 0 && start === sessions.length - 1) {
+        setPage(page - 1)
+        deletedIndex.current = pageSize - 1
+      }
+      setSessions(current => current.filter(item => item._id !== session._id))
       setPendingDelete(null)
     } catch (requestError) {
-      setErrorType('delete')
-      setError(requestError.message || 'Không thể xóa phiên video.')
+      if (deleting.current) {
+        setDeleteError(requestError.isAxiosError && !requestError.response
+          ? 'Chưa xác nhận được kết quả xóa. Hãy kiểm tra lại thư viện trước khi thử lại.'
+          : requestError.message || 'Không thể xóa phiên video. Vui lòng thử lại.')
+      }
     } finally {
-      setDeletingId('')
+      if (deleting.current) setDeletingId('')
+      deleting.current = false
     }
   }
 
@@ -56,39 +96,52 @@ function SessionsPage() {
       <header className="tv-management-heading">
         <div>
           <p className="tv-management-kicker">Thư viện giám sát</p>
-          <h2 className="tv-management-title">Video của tôi</h2>
+          <h2 className="tv-management-title" ref={heading} tabIndex={-1}>Video của tôi</h2>
           <p className="tv-management-description">Quản lý các phiên video và mở nhanh lịch sử vi phạm.</p>
         </div>
         {isMockMode && <span className="tv-mode-badge">Dữ liệu mô phỏng</span>}
       </header>
 
+      {skipped > 0 && (
+        <div className="tv-state-error-panel" role="alert">
+          <AlertTriangle aria-hidden="true" size={18} />
+          <p>Dữ liệu chưa đầy đủ. Không thể hiển thị {skipped} phiên do thiếu mã hoặc sai định dạng.</p>
+        </div>
+      )}
+
       {error && (
         <div className="tv-state-error-panel" role="alert">
           <span className="tv-state-error-panel__mark" aria-hidden="true">!</span>
           <div>
-            <h3>{errorType === 'delete' ? 'Không thể xóa video' : 'Không thể tải thư viện video'}</h3>
+            <h3>Không thể tải thư viện video</h3>
             <p>{error}</p>
           </div>
         </div>
       )}
 
+      <ListPager page={page} size={pageSize} total={sessions.length} onChange={setPage} />
       {loading ? (
         <SessionsLoading />
       ) : error && sessions.length === 0 ? null : sessions.length === 0 ? (
         <EmptySessions />
       ) : (
-        <section aria-label="Danh sách video" className="tv-session-grid">
-          {sessions.map((session) => {
+        <section ref={list} aria-label="Danh sách video" className="tv-session-grid">
+          {sessions.slice(start, start + pageSize).map((session) => {
             const id = session._id
-            const title = session.title || session.name || 'Phiên chưa đặt tên'
+            const title = sessionTitle(session)
             const status = normalizeSessionStatus(session.status || session.processingStatus)
             const thumbnail = getThumbnailUrl(session.firstFrameUrl)
             return (
               <article className="tv-session-card" key={id}>
                 <div className="tv-session-card__thumbnail">
                   <img
+                    loading="lazy" decoding="async"
+                    referrerPolicy="no-referrer"
                     alt={`Ảnh xem trước video ${title}`}
-                    onError={(event) => { event.currentTarget.src = '/mock/session-preview-placeholder.svg' }}
+                    onError={({ currentTarget }) => {
+                      const fallback = '/mock/session-preview-placeholder.svg'
+                      if (currentTarget.getAttribute('src') !== fallback) currentTarget.src = fallback
+                    }}
                     src={thumbnail}
                   />
                 </div>
@@ -102,7 +155,7 @@ function SessionsPage() {
                       <dt>Mã phiên</dt>
                       <dd className="tv-session-card__id" title={id}>{id}</dd>
                     </div>
-                    {session.createdAt && (
+                    {typeof session.createdAt === 'string' && session.createdAt && (
                       <div>
                         <dt>Ngày tạo</dt>
                         <dd className="tv-session-card__date">{formatDate(session.createdAt)}</dd>
@@ -122,7 +175,10 @@ function SessionsPage() {
                       aria-label={`Xóa ${title}`}
                       className="tv-session-card__delete"
                       disabled={deletingId === id}
-                      onClick={() => setPendingDelete(session)}
+                      onClick={() => {
+                        setDeleteError('')
+                        setPendingDelete(session)
+                      }}
                       type="button"
                     >
                       {deletingId === id ? <LoaderCircle aria-hidden="true" className="tv-spin" size={17} /> : <Trash2 aria-hidden="true" size={17} />}
@@ -138,9 +194,10 @@ function SessionsPage() {
       {pendingDelete && (
         <DeleteSessionDialog
           session={pendingDelete}
+          error={deleteError}
           busy={deletingId === pendingDelete._id}
           onCancel={() => {
-            if (!deletingId) setPendingDelete(null)
+            if (!deleting.current) setPendingDelete(null)
           }}
           onConfirm={() => handleDelete(pendingDelete)}
         />
@@ -149,10 +206,16 @@ function SessionsPage() {
   )
 }
 
+function sessionTitle(session) {
+  return [session.title, session.name].find(value => typeof value === 'string' && value.trim()) || 'Phiên chưa đặt tên'
+}
+
 function getThumbnailUrl(path) {
-  if (!path || path === '/mock/evidence-placeholder.svg') return '/mock/session-preview-placeholder.svg'
-  if (path.startsWith('http') || path.startsWith('/mock/')) return path
-  return `http://localhost:5000${path.startsWith('/') ? '' : '/'}${path}`
+  if (typeof path !== 'string' || !path.trim() || path === '/mock/evidence-placeholder.svg') {
+    return '/mock/session-preview-placeholder.svg'
+  }
+  if (path.startsWith('/mock/')) return path
+  return services.mediaUrl(path) || '/mock/session-preview-placeholder.svg'
 }
 
 function formatDate(value) {
@@ -195,30 +258,44 @@ function EmptySessions() {
   )
 }
 
-function DeleteSessionDialog({ session, busy, onCancel, onConfirm }) {
-  const title = session.title || session.name || session._id
+function DeleteSessionDialog({ session, busy, error, onCancel, onConfirm }) {
+  const cancel = useRef(null)
+  const title = useRef(null)
+
+  useLayoutEffect(() => {
+    if (busy) title.current?.focus()
+    else if (error) cancel.current?.focus()
+  }, [busy, error])
+
   return (
-    <div className="tv-dialog-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="delete-session-title">
-      <section className="tv-confirm-dialog">
-        <header className="tv-confirm-dialog__header">
-          <span aria-hidden="true" className="tv-confirm-dialog__icon"><Trash2 size={19} /></span>
-          <button aria-label="Đóng hộp thoại" className="tv-icon-button" disabled={busy} onClick={onCancel} type="button">
-            <X aria-hidden="true" size={18} />
-          </button>
-        </header>
-        <h3 id="delete-session-title">Xóa phiên video?</h3>
-        <p>
-          Bạn sắp xóa <strong>{title}</strong>. Thao tác này không thể hoàn tác.
-        </p>
-        <div className="tv-confirm-dialog__actions">
-          <button className="tv-button-secondary" disabled={busy} onClick={onCancel} type="button">Hủy</button>
-          <button className="tv-button-danger" disabled={busy} onClick={onConfirm} type="button">
-            {busy && <LoaderCircle aria-hidden="true" className="tv-spin" size={16} />}
-            {busy ? 'Đang xóa…' : 'Xóa video'}
-          </button>
-        </div>
-      </section>
-    </div>
+    <ViolationDialog
+      titleId="delete-session-title"
+      descriptionId="delete-session-description"
+      className="tv-confirm-dialog"
+      initialFocus={cancel}
+      onDismiss={onCancel}
+    >
+      <header className="tv-confirm-dialog__header">
+        <span aria-hidden="true" className="tv-confirm-dialog__icon"><Trash2 size={19} /></span>
+        <button aria-label="Đóng hộp thoại" className="tv-icon-button" disabled={busy} onClick={onCancel} type="button">
+          <X aria-hidden="true" size={18} />
+        </button>
+      </header>
+      <h3 id="delete-session-title" ref={title} tabIndex={-1}>Xóa phiên video?</h3>
+      <p id="delete-session-description">
+        Bạn sắp xóa <strong>{sessionTitle(session)}</strong> và tất cả vi phạm của phiên này.
+        Thao tác này không thể hoàn tác.
+      </p>
+      <span className="sr-only" role="status">{busy ? 'Đang xóa video…' : ''}</span>
+      {error && <p role="alert">Lỗi khi xóa video. {error}</p>}
+      <div className="tv-confirm-dialog__actions">
+        <button className="tv-button-secondary" ref={cancel} disabled={busy} onClick={onCancel} type="button">Hủy</button>
+        <button className="tv-button-danger" disabled={busy} onClick={onConfirm} type="button">
+          {busy && <LoaderCircle aria-hidden="true" className="tv-spin" size={16} />}
+          {busy ? 'Đang xóa…' : error ? 'Thử xóa lại' : 'Xóa video'}
+        </button>
+      </div>
+    </ViolationDialog>
   )
 }
 

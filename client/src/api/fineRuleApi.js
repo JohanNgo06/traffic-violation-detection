@@ -1,7 +1,7 @@
 import axiosClient from './axiosClient.js'
 
-export async function getFineRules() {
-  const { data } = await axiosClient.get('/fine-rules')
+export async function getFineRules(params = {}, signal) {
+  const { data } = await axiosClient.get('/fine-rules', { params, signal })
   return data
 }
 
