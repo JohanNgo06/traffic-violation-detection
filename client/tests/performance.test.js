@@ -22,6 +22,19 @@ test('F18 ten thousand alerts retain one bounded replay window including every v
   assert.equal(keys.size, replayLimit)
 })
 
+test('F18 monitor loads of 155, 1000 and 10000 events keep the same 500-key replay limit', () => {
+  for (const total of [155, 1000, 10000]) {
+    const keys = new Set()
+    for (let i = 0; i < total; i++) {
+      const key = `session-A-track-${i}-RED_LIGHT-${i}`
+      assert.equal(rememberEvent(keys, key), true)
+      assert.equal(rememberEvent(keys, key), false)
+      assert.ok(keys.size <= replayLimit)
+    }
+    assert.equal(keys.size, Math.min(total, replayLimit))
+  }
+})
+
 test('F18 different offences and late events on one track remain distinct', () => {
   const row = { sessionId: 'A', trackId: 0, violationType: 'SPEEDING', timestampInVideo: 8 }
   const keys = new Set()
