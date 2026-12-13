@@ -1,3 +1,4 @@
+--extra-index-url https://download.pytorch.org/whl/cu124
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
 pydantic>=2,<3
@@ -8,3 +9,5 @@ numpy>=1.26,<3
 torch>=2.2,<3
 ultralytics>=8.3,<9
 lap>=0.5.12,<1
+onnxruntime>=1.17,<2
+fast-plate-ocr>=1.0.0,<2
