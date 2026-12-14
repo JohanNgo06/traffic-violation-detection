@@ -1,20 +1,12 @@
-import { useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2, FileVideo2, LoaderCircle, Upload as UploadIcon, XCircle } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import axiosClient from '../api/axiosClient.js'
+import { isMockMode, services } from '../api/apiConfig.js'
+import { matchesSession, saveAndStart, writeErrorMessage } from '../services/sessionProcessing.js'
 import RoiCanvas from '../components/RoiCanvas.jsx'
-
-const emptyRoiConfig = {
-  stopLine: [],
-  redLightIntervals: [],
-  lanes: [],
-  speedConfig: {
-    enabled: false,
-    speedLimit: 40,
-    distanceMeters: 10,
-    measurementZone: [],
-  },
-}
+import { buildRoiPayload, createEmptyRoiDraft, validateRoiDraft } from '../utils/roiGeometry.js'
+import { readVideoInfo, videoFileError } from '../utils/videoUpload.js'
 
 function formatBytes(bytes) {
   if (!bytes) return '0 B'
@@ -27,16 +19,95 @@ function formatBytes(bytes) {
 function UploadPage() {
   const navigate = useNavigate()
   const inputRef = useRef(null)
+  const operation = useRef(null)
+  const currentSessionId = useRef(null)
   const [title, setTitle] = useState('')
   const [file, setFile] = useState(null)
   const [videoInfo, setVideoInfo] = useState(null)
   const [session, setSession] = useState(null)
-  const [roiConfig, setRoiConfig] = useState(emptyRoiConfig)
+  const [frameStatus, setFrameStatus] = useState('loading')
+  const [roiConfig, setRoiConfig] = useState(createEmptyRoiDraft)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState(null)
 
+  useLayoutEffect(() => () => {
+    operation.current?.abort()
+    operation.current = null
+    currentSessionId.current = null
+  }, [])
+
+  useEffect(() => {
+    if (!file) return
+    const url = URL.createObjectURL(file)
+    const video = document.createElement('video')
+    let released = false
+    function release() {
+      if (released) return
+      released = true
+      video.onloadedmetadata = null
+      video.onerror = null
+      video.removeAttribute('src')
+      URL.revokeObjectURL(url)
+    }
+    function unreadable() {
+      if (released) return
+      release()
+      setFile(null)
+      if (inputRef.current) inputRef.current.value = ''
+      setMessage({
+        type: 'error',
+        text: 'Không đọc được thông tin video. Tệp có thể bị hỏng hoặc trình duyệt không hỗ trợ bộ mã hóa này. Hãy chọn video MP4 khác.',
+      })
+    }
+    video.preload = 'metadata'
+    video.onloadedmetadata = () => {
+      if (released) return
+      const info = readVideoInfo(video)
+      if (!info) return unreadable()
+      setVideoInfo(info)
+      release()
+    }
+    video.onerror = unreadable
+    video.src = url
+    return release
+  }, [file])
+
+  function changeVideo() {
+    if (operation.current) return
+    currentSessionId.current = null
+    setSession(null)
+    setMessage(null)
+    setFile(null)
+    setVideoInfo(null)
+  }
+
+  const workflowSteps = [
+    {
+      id: 'upload',
+      title: 'Tải video',
+      description: 'Chọn video MP4',
+      complete: Boolean(session),
+      active: !session,
+    },
+    {
+      id: 'roi',
+      title: 'Thiết lập ROI',
+      description: 'Chọn các luật và cấu hình vùng',
+      complete: Boolean(session) && saving,
+      active: Boolean(session) && !saving,
+    },
+    {
+      id: 'analyze',
+      title: 'Lưu & phân tích',
+      description: 'Lưu cấu hình phiên',
+      complete: false,
+      active: saving,
+    },
+  ]
+
   function handleFileChange(event) {
+    if (operation.current) return
     const selected = event.target.files?.[0]
     setSession(null)
     setMessage(null)
@@ -46,180 +117,197 @@ function UploadPage() {
       setFile(null)
       return
     }
-    if (!selected.name.toLowerCase().endsWith('.mp4')) {
+    const error = videoFileError(selected)
+    if (error) {
       setFile(null)
       event.target.value = ''
-      setMessage({ type: 'error', text: 'Chỉ hỗ trợ video định dạng .mp4.' })
-      return
-    }
-    if (selected.size === 0) {
-      setFile(null)
-      event.target.value = ''
-      setMessage({ type: 'error', text: 'File video đang rỗng. Vui lòng chọn file khác.' })
+      setMessage({ type: 'error', text: error })
       return
     }
 
     setFile(selected)
-    const objectUrl = URL.createObjectURL(selected)
-    const video = document.createElement('video')
-    video.preload = 'metadata'
-    video.onloadedmetadata = () => {
-      setVideoInfo({
-        width: video.videoWidth,
-        height: video.videoHeight,
-        duration: Number.isFinite(video.duration) ? video.duration : null,
-      })
-      URL.revokeObjectURL(objectUrl)
-    }
-    video.onerror = () => URL.revokeObjectURL(objectUrl)
-    video.src = objectUrl
   }
 
   async function handleUpload() {
+    if (isMockMode || operation.current) return
     setMessage(null)
-    if (!title.trim()) {
-      setMessage({ type: 'error', text: 'Vui lòng nhập tên phiên giám sát.' })
-      return
-    }
-    if (!file) {
-      setMessage({ type: 'error', text: 'Vui lòng chọn một file video .mp4.' })
-      return
-    }
+    if (!file || !videoInfo) return
 
+    const submittedTitle = title.trim() || file.name
     const formData = new FormData()
     formData.append('video', file)
-    formData.append('title', title.trim())
+    formData.append('title', submittedTitle)
 
+    // Mỗi controller vừa nhận diện thao tác, vừa hủy chờ khi rời trang.
+    const request = new AbortController()
+    operation.current = request
     setUploading(true)
     try {
-      const { data } = await axiosClient.post('/sessions/upload', formData)
-      if (!data?.session?._id) {
-        throw new Error('Dữ liệu phiên tải lên không hợp lệ.')
+      const { data } = await axiosClient.post('/sessions/upload', formData, { signal: request.signal })
+      if (operation.current !== request) return
+      const id = data?.session?._id
+      if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || !matchesSession(data, id)) {
+        throw new Error('Chưa xác nhận được phiên tải lên. Hãy kiểm tra Video của tôi trước khi thử lại.')
       }
-      setSession(data.session)
-      setRoiConfig(emptyRoiConfig)
+      currentSessionId.current = id
+      setFrameStatus('loading')
+      setSession({ ...data.session, title: submittedTitle })
+      setRoiConfig(createEmptyRoiDraft())
       setMessage({ type: 'success', text: 'Tải video thành công. Bạn có thể thiết lập vùng giám sát.' })
     } catch (error) {
-      setMessage({ type: 'error', text: error.message || 'Tải video thất bại.' })
+      if (operation.current === request) {
+        const connection = error.isAxiosError && !error.response ? 'Mất kết nối khi tải video. ' : ''
+        setMessage({ type: 'error', text: connection + writeErrorMessage(error) })
+      }
     } finally {
-      setUploading(false)
+      if (operation.current === request) {
+        operation.current = null
+        setUploading(false)
+      }
     }
   }
 
   function validateRoi(config) {
-    if (!config.stopLine || config.stopLine.length !== 2) {
-      return 'Vui lòng thiết lập vạch dừng bằng 2 điểm.'
-    }
-    if (!config.lanes || config.lanes.length === 0) {
-      return 'Vui lòng tạo ít nhất một vùng làn đường.'
-    }
-    const invalidLane = config.lanes.find((lane) =>
-      !lane.laneName ||
-      !lane.allowedVehicles?.length ||
-      !lane.polygon ||
-      lane.polygon.length < 3,
-    )
-    if (invalidLane) return 'Mỗi làn đường phải có tên, loại xe và ít nhất 3 điểm.'
-    if (config.speedConfig?.enabled) {
-      if (config.speedConfig.measurementZone?.length < 3) {
-        return 'Vui lòng vẽ vùng đo tốc độ hoặc tắt phát hiện SPEEDING.'
-      }
-      if (!Number.isFinite(config.speedConfig.speedLimit) || config.speedConfig.speedLimit <= 0) {
-        return 'Giới hạn tốc độ phải lớn hơn 0 km/h.'
-      }
-      if (!Number.isFinite(config.speedConfig.distanceMeters) || config.speedConfig.distanceMeters <= 0) {
-        return 'Khoảng cách hiệu chuẩn phải lớn hơn 0 mét.'
-      }
-    }
-    return null
+    const width = Number(session?.width) || 1280
+    const height = Number(session?.height) || 720
+    return validateRoiDraft(config, width, height, videoInfo?.duration, true)
   }
 
   async function handleSaveAndStart() {
+    if (isMockMode || operation.current || frameStatus !== 'ready') return
     setMessage(null)
     const validationError = validateRoi(roiConfig)
     if (validationError) {
       setMessage({ type: 'error', text: validationError })
       return
     }
-
+    const sessionId = session?._id
+    if (!sessionId || sessionId !== currentSessionId.current) return
+    const roiPayload = structuredClone(buildRoiPayload(roiConfig))
+    const request = new AbortController()
+    operation.current = request
     setSaving(true)
     try {
-      await axiosClient.put(`/sessions/${session._id}/config`, { roiConfig })
-      const { data } = await axiosClient.post(`/sessions/${session._id}/start`)
-      if (!data?.streamUrl) {
-        throw new Error('Backend không trả về địa chỉ luồng phân tích.')
-      }
-      navigate(`/monitor/${session._id}`, { state: { streamUrl: data.streamUrl } })
+      const data = await saveAndStart(
+        axiosClient, sessionId, roiPayload, request.signal, () => currentSessionId.current,
+      )
+      if (!data || operation.current !== request || currentSessionId.current !== sessionId) return
+      navigate(`/monitor/${sessionId}`, {
+        state: {
+          sessionId,
+          streamUrl: services.streamUrl(data.streamUrl, sessionId),
+          sessionStatus: data.session?.status,
+        },
+      })
     } catch (error) {
-      setMessage({ type: 'error', text: error.message || 'Không thể lưu cấu hình và bắt đầu phân tích.' })
+      if (operation.current === request) setMessage({ type: 'error', text: writeErrorMessage(error) })
     } finally {
-      setSaving(false)
+      if (operation.current === request) {
+        operation.current = null
+        setSaving(false)
+      }
     }
   }
 
   return (
-    <div className="space-y-6">
-      <section className="overflow-hidden rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#101d31] via-[#0d1727] to-[#0b1422] p-5 sm:p-7">
+    <div className="tv-upload-page">
+      <header className="tv-upload-heading">
         <div>
-          <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-blue-300">
-            <span className="h-px w-5 bg-blue-400/70" />
-            Quản lý dữ liệu
-          </div>
-          <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">Tải video &amp; Thiết lập ROI</h2>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-            Tải video, kẻ vạch dừng, xác định làn đường và tạo vùng đo tốc độ cho phiên giám sát.
+          <p className="tv-upload-heading__kicker">Thiết lập phiên</p>
+          <h2 className="tv-upload-heading__title">Tải video &amp; Thiết lập ROI</h2>
+          <p className="tv-upload-heading__description">
+            Chuẩn bị video và vùng giám sát trước khi bắt đầu phân tích.
           </p>
         </div>
-      </section>
+        {isMockMode ? <span className="tv-mode-badge">Dữ liệu mô phỏng</span> : session && (
+          <div className="tv-upload-session-chip">
+            <span aria-hidden="true" />
+            {session.title}
+          </div>
+        )}
+      </header>
+
+      <ol aria-label="Quy trình thiết lập phiên giám sát" className="tv-upload-workflow">
+        {workflowSteps.map((step, index) => (
+          <li
+            aria-current={step.active ? 'step' : undefined}
+            className={`tv-upload-workflow__step${step.active ? ' is-active' : ''}${step.complete ? ' is-complete' : ''}`}
+            key={step.id}
+          >
+            <span className="tv-upload-workflow__marker">
+              {step.complete ? <CheckCircle2 aria-hidden="true" size={16} /> : `0${index + 1}`}
+            </span>
+            <span className="tv-upload-workflow__copy">
+              <span>{step.title}</span>
+              <small>{step.description}</small>
+            </span>
+          </li>
+        ))}
+      </ol>
+
+      {isMockMode && (
+        <p className="tv-upload-feedback text-traffic-secondary" role="status">
+          Chế độ mô phỏng chưa hỗ trợ tải video lên, lưu ROI lên máy chủ hoặc chạy AI.
+          Bạn có thể thử công cụ ROI và Demo Preset trên khung trống tại máy này.
+        </p>
+      )}
 
       {message && (
         <div
-          className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${message.type === 'success' ? 'border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-200' : 'border-rose-400/20 bg-rose-400/[0.07] text-rose-200'}`}
+          className={`tv-upload-feedback tv-upload-feedback--${message.type}`}
           role={message.type === 'success' ? 'status' : 'alert'}
         >
-          {message.type === 'success' ? <CheckCircle2 className="mt-0.5 shrink-0" size={17} /> : <XCircle className="mt-0.5 shrink-0" size={17} />}
+          {message.type === 'success' ? <CheckCircle2 aria-hidden="true" size={18} /> : <XCircle aria-hidden="true" size={18} />}
           <span>{message.text}</span>
         </div>
       )}
 
       {!session && (
-        <section className="grid gap-5 rounded-2xl border border-white/[0.07] bg-[#0c1523] p-5 lg:grid-cols-[1fr_1.15fr]">
-          <div>
-            <label className="block text-sm font-medium text-slate-300" htmlFor="sessionTitle">
+        <section aria-label="Thông tin video" className="tv-upload-card tv-upload-form">
+          <div className="tv-upload-name-field">
+            <label htmlFor="sessionTitle">
               Tên phiên giám sát
             </label>
             <input
-              className="mt-2 w-full rounded-xl border border-slate-700/80 bg-[#08111e] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-blue-400/70 focus:ring-4 focus:ring-blue-500/10"
+              className="tv-upload-title-input"
               id="sessionTitle"
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="Ví dụ: Camera nút giao Nguyễn Trãi"
+              disabled={uploading}
+              onChange={(event) => { if (!operation.current) setTitle(event.target.value) }}
+              placeholder="Để trống để dùng tên tệp"
               value={title}
             />
 
             <input
               accept=".mp4,video/mp4"
+              aria-label="Tệp video MP4"
               className="hidden"
+              disabled={uploading}
               onChange={handleFileChange}
               ref={inputRef}
               type="file"
             />
             <button
-              className="mt-4 flex min-h-36 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-white/[0.018] text-slate-400 transition hover:border-blue-400/40 hover:bg-blue-400/[0.035]"
+              className={`tv-upload-file-button${file ? ' has-file' : ''}`}
+              disabled={uploading}
               onClick={() => inputRef.current?.click()}
               type="button"
             >
-              <FileVideo2 className="mb-3 text-blue-300" size={28} />
-              <span className="text-sm font-medium text-slate-300">{file ? 'Chọn file video khác' : 'Chọn video MP4'}</span>
-              <span className="mt-1 text-xs text-slate-600">Chỉ hỗ trợ định dạng .mp4</span>
+              <span className="tv-upload-file-button__icon"><FileVideo2 aria-hidden="true" size={24} /></span>
+              <span className="tv-upload-file-button__title">{file ? 'Chọn file video khác' : 'Chọn video MP4'}</span>
+              <span className="tv-upload-file-button__hint">Định dạng .mp4 · Tối đa 500 MiB</span>
             </button>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.018] p-4">
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Thông tin file</p>
+          <div className="tv-upload-file-panel">
+            <div className="tv-upload-file-panel__heading">
+              <FileVideo2 aria-hidden="true" size={17} />
+              <h3>Thông tin file</h3>
+            </div>
             {file ? (
-              <div className="mt-4 space-y-3">
+              <div className="tv-upload-file-details">
                 <InfoRow label="Tên file" value={file.name} />
                 <InfoRow label="Dung lượng" value={formatBytes(file.size)} />
+                {!videoInfo && <p role="status">Đang đọc thông tin video…</p>}
                 {videoInfo && (
                   <>
                     <InfoRow label="Độ phân giải" value={`${videoInfo.width} × ${videoInfo.height}`} />
@@ -230,16 +318,29 @@ function UploadPage() {
                 )}
               </div>
             ) : (
-              <div className="mt-4 flex h-32 items-center justify-center rounded-xl border border-dashed border-slate-800 text-xs text-slate-600">
-                Chưa chọn video
+              <div className="tv-upload-file-empty">
+                <span>Chưa có tệp được chọn</span>
+                <small>Thông số video sẽ hiển thị sau khi chọn file.</small>
               </div>
             )}
           </div>
 
-          <div className="lg:col-span-2">
+          <div className="tv-upload-actions flex-wrap gap-3">
+            {isMockMode && (
+              <button
+                className="tv-upload-secondary"
+                type="button"
+                onClick={() => {
+                  setMessage(null)
+                  setSession({ title: title.trim() || 'ROI cục bộ' })
+                }}
+              >
+                Thử ROI cục bộ
+              </button>
+            )}
             <button
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-              disabled={uploading}
+              className="tv-upload-primary"
+              disabled={isMockMode || uploading || !videoInfo}
               onClick={handleUpload}
               type="button"
             >
@@ -251,30 +352,39 @@ function UploadPage() {
       )}
 
       {session && (
-        <section className="space-y-5 rounded-2xl border border-white/[0.07] bg-[#0c1523] p-4 sm:p-5">
-          <div className="flex flex-col justify-between gap-3 border-b border-white/[0.06] pb-4 sm:flex-row sm:items-center">
+        <section aria-label="Thiết lập vùng giám sát" className="tv-upload-card tv-upload-roi-card">
+          <div className="tv-upload-session-heading">
             <div>
-              <p className="text-xs text-slate-500">Phiên giám sát</p>
-              <h3 className="mt-1 text-lg font-semibold text-white">{title || 'Phiên chưa đặt tên'}</h3>
+              <p>{isMockMode ? 'Khung thử cục bộ' : 'Phiên giám sát'}</p>
+              <h3>{session.title}</h3>
               {session.width && session.height && (
-                <p className="mt-1 text-xs text-slate-500">Khung hình gốc: {session.width} × {session.height}px</p>
+                <p className="tv-upload-session-heading__dimensions">Khung hình gốc: {session.width} × {session.height}px</p>
               )}
             </div>
             <button
-              className="rounded-xl border border-white/[0.08] px-3 py-2 text-xs text-slate-400 transition hover:border-rose-400/20 hover:text-rose-200"
-              onClick={() => setSession(null)}
+              className="tv-upload-secondary"
+              disabled={saving}
+              onClick={changeVideo}
               type="button"
             >
-              Tải video khác
+              {isMockMode ? 'Quay lại' : 'Tải video khác'}
             </button>
           </div>
 
-          <RoiCanvas session={session} onConfigChange={setRoiConfig} />
+          <RoiCanvas
+            locked={saving}
+            localPreview={isMockMode}
+            frameStatus={frameStatus}
+            onFrameStatus={setFrameStatus}
+            duration={isMockMode ? undefined : videoInfo?.duration}
+            session={session}
+            onConfigChange={setRoiConfig}
+          />
 
-          <div className="flex justify-end border-t border-white/[0.06] pt-5">
+          <div className="tv-upload-actions tv-upload-actions--end">
             <button
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-              disabled={saving}
+              className="tv-upload-primary"
+              disabled={isMockMode || saving || frameStatus !== 'ready'}
               onClick={handleSaveAndStart}
               type="button"
             >
@@ -290,9 +400,9 @@ function UploadPage() {
 
 function InfoRow({ label, value }) {
   return (
-    <div className="flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
-      <span className="shrink-0 text-xs text-slate-500">{label}</span>
-      <span className="max-w-[70%] break-all text-right text-xs font-medium text-slate-300">{value}</span>
+    <div className="tv-upload-file-row">
+      <span>{label}</span>
+      <span>{value}</span>
     </div>
   )
 }

@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="660" viewBox="0 0 1600 660" fill="none">
+  <defs>
+    <pattern id="district" width="212" height="148" patternUnits="userSpaceOnUse" patternTransform="rotate(-23)">
+      <path fill="#142e34" d="M0 0h212v148H0z"/>
+      <path stroke="#315052" stroke-width="7" d="M0 0h212v148H0zM0 66h212M83 0v148M152 66v82"/>
+      <path stroke="#233f45" stroke-width="3" d="M0 0h212v148H0zM0 66h212M83 0v148M152 66v82"/>
+      <path fill="#1e3d41" d="M10 9h22v41H10zM37 9h33v18H37zM37 34h33v16H37zM95 11h36v18H95zM95 35h36v19H95zM138 11h60v42h-60zM9 77h63v59H9zM95 79h45v56H95zM161 77h37v20h-37zM161 104h37v31h-37z"/>
+      <path fill="#10292f" d="M144 17h46v29h-46zM18 84h43v39H18zM104 86h28v41h-28z"/>
+      <path stroke="#3f6261" stroke-opacity=".55" d="M10 50V9h22M37 27V9h33M9 136V77h61M95 135V79h45M161 97V77h37M138 53V11h60"/>
+    </pattern>
+    <pattern id="park" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path fill="#163833" d="M0 0h36v36H0z"/>
+      <g fill="#224b41"><circle cx="10" cy="23" r="8"/><circle cx="26" cy="12" r="7"/><circle cx="8" cy="6" r="4"/></g>
+    </pattern>
+    <pattern id="grid" width="80" height="80" patternUnits="userSpaceOnUse">
+      <path stroke="#aae7d1" opacity=".09" d="M0 0h80v80H0zM0 6V0h6"/>
+    </pattern>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#0b252c"/><stop offset="1" stop-color="#0c4b55"/>
+    </linearGradient>
+    <linearGradient id="trail">
+      <stop stop-color="#70decc" stop-opacity="0"/>
+      <stop offset=".3" stop-color="#70decc" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#87f9d6"/>
+    </linearGradient>
+    <radialGradient id="beacon">
+      <stop stop-color="#52fac3" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#56ebd4" stop-opacity="0"/>
+    </radialGradient>
+    <path id="river" d="M770 840C770 650 1054 630 1099 441S1017 237 1267 59Q1340 8 1388-144"/>
+    <path id="avenues" d="M-15 615L945 210Q992 188 1118 93M784 730L623 342Q598 294 548 244L287-15M1291 732L1176 471Q1158 423 1231 392L1679 202M1661 642L1456 175M-49 156L593 816M143 750L630 38"/>
+    <path id="cross" d="M-49 670C254 536 404 388 253 213L61-21"/>
+    <path id="loop" d="M118 568C323 458 455 499 441 428C433 381 338 364 305 423C261 503 414 550 542 520"/>
+    <path id="loop2" d="M49 272C137 334 160 378 172 419C207 539 288 514 314 470C339 429 267 379 208 393C136 412 183 493 291 504"/>
+    <path id="road" d="M-70 272C191 292 200 480 533 495C760 505 808 567 981 507C1211 428 1213 387 1429 345C1549 321 1579 278 1692 145"/>
+    <path id="route" d="M127 357C210 427 313 489 532 502C757 512 807 575 983 514C1130 464 1198 422 1296 391"/>
+    <g id="car">
+      <rect width="23" height="10" x="-11" y="-5" rx="3" fill="#08222a" transform="translate(0 2)"/>
+      <rect width="23" height="10" x="-11" y="-5" rx="3" fill="currentColor"/>
+      <path fill="#123539" d="M3-4l4 1v6l-4 1zM-5-4l-3 1v6l3 1z"/>
+      <path stroke="#ffe19d" stroke-width="1.5" d="M11-4v2m0 4v2"/>
+    </g>
+  </defs>
+  <path fill="url(#district)" d="M0 0h1600v660H0z"/>
+  <path fill="url(#park)" stroke="#346052" d="M8 465l135-57 40 93-134 57zM462 326L593 270l29 65-132 57zM724 661l110-79 22 76zM1387 431l129-55 43 104-129 54zM359 511l109 10-95 112-65-55zM1293 229l154-65 23 56-152 65z"/>
+  <g stroke-linejoin="round">
+    <use href="#river" stroke="#48716a" stroke-width="173"/>
+    <use href="#river" stroke="#10292d" stroke-width="170"/>
+    <use href="#river" stroke="#336264" stroke-width="152"/>
+    <use href="#river" stroke="url(#water)" stroke-width="149"/>
+    <use href="#river" stroke="#7bbab6" stroke-opacity=".18" stroke-width="126" stroke-dasharray="2 31"/>
+    <use href="#river" stroke="#0d3640" stroke-width="123"/>
+    <use href="#avenues" stroke="#426367" stroke-width="18"/>
+    <use href="#avenues" stroke="#112931" stroke-width="16"/>
+    <use href="#avenues" stroke="#6f9490" stroke-dasharray="6 8" stroke-opacity=".5"/>
+    <use href="#cross" stroke="#061820" stroke-width="58"/>
+    <use href="#cross" stroke="#41666b" stroke-width="48"/>
+    <use href="#cross" stroke="#132930" stroke-width="44"/>
+    <use href="#cross" stroke="#7ba4a0" stroke-dasharray="8 10"/>
+    <g opacity=".94">
+      <use href="#loop" stroke="#4b7476" stroke-width="19"/>
+      <use href="#loop" stroke="#17363c" stroke-width="16"/>
+      <use href="#loop" stroke="#7eaaa1" stroke-dasharray="6 8"/>
+      <use href="#loop2" stroke="#477373" stroke-width="19"/>
+      <use href="#loop2" stroke="#162e36" stroke-width="16"/>
+      <use href="#loop2" stroke="#82a7a3" stroke-dasharray="6 8"/>
+    </g>
+    <use href="#road" stroke="#02131a" stroke-opacity=".72" stroke-width="76" transform="translate(0 7)"/>
+    <use href="#road" stroke="#719997" stroke-width="64"/>
+    <use href="#road" stroke="#0a1e2a" stroke-width="60"/>
+    <use href="#road" stroke="#4d7174" stroke-width="54"/>
+    <use href="#road" stroke="#172f39" stroke-width="52"/>
+    <use href="#road" stroke="#61878a" stroke-width="4"/>
+    <use href="#road" stroke="#0a2428" stroke-width="2"/>
+    <use href="#road" transform="translate(0 -16)" stroke="#86b3ab" stroke-dasharray="8 9"/>
+    <use href="#road" transform="translate(0 16)" stroke="#86b3ab" stroke-dasharray="8 9"/>
+    <use href="#route" stroke="url(#trail)" stroke-width="12" opacity=".16"/>
+    <use href="#route" stroke="url(#trail)" stroke-width="4"/>
+  </g>
+  <g color="#b8d5d1">
+    <use href="#car" transform="translate(240 413) rotate(26)"/>
+    <use href="#car" transform="translate(532 475) rotate(6)"/>
+    <use href="#car" transform="translate(825 552) rotate(1)"/>
+    <use href="#car" transform="translate(1068 452) rotate(-21)" color="#ebbb70"/>
+    <use href="#car" transform="translate(1351 394) rotate(-15)"/>
+    <use href="#car" transform="translate(640 527) rotate(8)" color="#e2a171"/>
+    <use href="#car" transform="translate(917 507) rotate(-14)"/>
+    <use href="#car" transform="translate(1180 447) rotate(-22)" color="#91d3c1"/>
+  </g>
+  <path fill="url(#grid)" d="M0 0h1600v660H0z"/>
+  <g transform="translate(1296 391)">
+    <circle r="125" fill="url(#beacon)"/>
+    <g stroke="#85f8d6">
+      <circle r="78" stroke-dasharray="2 7" opacity=".48"/>
+      <circle r="54" opacity=".38"/>
+      <circle r="34" opacity=".65"/>
+      <path d="M0-86v14M0 72v14M-86 0h14M72 0h14"/>
+    </g>
+    <circle r="10" fill="#103134" stroke="#9fffe1" stroke-width="4"/>
+    <path d="M0-14C-6-21-25-40-25-56a25 25 0 1 1 50 0C25-40 6-21 0-14Z" fill="#8cf5cd" stroke="#d7fff0" stroke-width="2"/>
+    <circle cy="-56" r="10" fill="#104240"/>
+  </g>
+</svg>

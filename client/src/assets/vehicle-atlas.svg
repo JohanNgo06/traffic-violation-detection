@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="224" viewBox="0 0 660 224" fill="none">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M0 32V0H32M0 3V0H3" stroke="#88cfbd" opacity=".16"/>
+    </pattern>
+    <pattern id="blocks" width="122" height="88" patternUnits="userSpaceOnUse" patternTransform="rotate(-29)">
+      <path d="M3 3h78v40H3zm84 0h31v40H87zM3 49h37v35H3zm43 0h72v35H46z" fill="#21413f" stroke="#39645b" opacity=".55"/>
+      <path d="M8 8h51v29H8zm57 0h11v29H65zm27 0h21v29H92zM8 54h27v25H8zm44 0h60v25H52z" fill="#102329" opacity=".65"/>
+    </pattern>
+    <path id="cross" d="M165 -44C180 105 328 45 406 160S553 334 639 201"/>
+    <path id="lanes" d="M-20 225C89 96 160 280 365 166L731 -37"/>
+    <path id="loop" d="M228 209C384 184 449 102 365 62C310 36 254 46 262 90C278 179 498 56 586 8"/>
+    <radialGradient id="halo">
+      <stop stop-color="#7de5cd" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#70d5bd" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#blocks)" d="M0 0h660v224H0z"/>
+  <path fill="url(#grid)" d="M0 0h660v224H0z"/>
+  <g stroke-linecap="round">
+    <use href="#cross" stroke="#355a5a" stroke-width="48"/>
+    <use href="#cross" stroke="#0c1e24" stroke-width="46"/>
+    <use href="#cross" stroke="#487171" stroke-width="3"/>
+    <use href="#cross" stroke="#07161a" stroke-width="1"/>
+    <use href="#loop" stroke="#345c5a" stroke-width="21"/>
+    <use href="#loop" stroke="#11262b" stroke-width="19"/>
+    <use href="#loop" stroke="#78988b" stroke-dasharray="5 9" opacity=".65"/>
+    <use href="#lanes" stroke="#071419" stroke-width="78" opacity=".7"/>
+    <use href="#lanes" stroke="#548c80" stroke-width="66"/>
+    <use href="#lanes" stroke="#12292e" stroke-width="64"/>
+    <use href="#lanes" stroke="#497a73" stroke-width="60"/>
+    <use href="#lanes" stroke="#102127" stroke-width="58"/>
+    <use href="#lanes" stroke="#3a6561" stroke-width="4"/>
+    <use href="#lanes" stroke="#0b161a" stroke-width="2"/>
+    <use href="#lanes" transform="translate(0 -17)" stroke="#6f948e" stroke-dasharray="6 10"/>
+    <use href="#lanes" transform="translate(0 17)" stroke="#6f948e" stroke-dasharray="6 10"/>
+    <path d="M148 206C243 218 291 214 375 167L676 0" stroke="#72d4ba" opacity=".8" stroke-width="2"/>
+  </g>
+  <g transform="translate(474 112)">
+    <circle r="126" fill="url(#halo)"/>
+    <g stroke="#8addc6">
+      <circle r="82" opacity=".35" stroke-dasharray="1 5"/>
+      <circle r="63" opacity=".32"/>
+      <path d="M-88 0h12m152 0h12M0-88v12M0 76v12" opacity=".7"/>
+      <path d="M-41-25v-12h14m54 0h14v12M-41 25v12h14m54 0h14V25" stroke-width="2"/>
+    </g>
+    <g transform="rotate(-29)">
+      <path d="M-24-7L-19-11H15Q25-11 25-6V6Q25 11 15 11H-19L-24 7Z" fill="#6fceba" stroke="#cafbee" stroke-width="1.4"/>
+      <path d="M6-8l8 2v12L6 8zM-11-8l-6 2v12l6 2zM-8-9H4L2-7H-7zM-8 9H4L2 7H-7z" fill="#133238"/>
+      <path d="M22-8v4m0 8v4" stroke="#effff9" stroke-width="2"/>
+    </g>
+  </g>
+</svg>
