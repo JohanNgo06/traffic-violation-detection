@@ -1445,23 +1445,24 @@ button {
     padding-left: 1rem;
   }
 
-  .tv-violation-table__index {
-    color: #9baeb0 !important;
+  .tv-violation-table .tv-violation-table__index {
+    color: #9baeb0;
     font-variant-numeric: tabular-nums;
   }
 
-  .tv-violation-table__session {
+  .tv-violation-table .tv-violation-table__session {
     max-width: 13rem;
     overflow-wrap: anywhere;
-    color: #a9b8ba !important;
+    color: #a9b8ba;
     font-size: 0.72rem !important;
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
   }
 
+  .tv-violation-table .tv-violation-table__timestamp,
   .tv-violation-table__timestamp {
-    color: #bdcccb !important;
+    color: #bdcccb;
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -3924,18 +3925,18 @@ dialog.tv-review-dialog:is(.tv-confirm-dialog, .tv-roi-lane-dialog)[open] {
 }
 
 .tv-roi-lane-dialog::backdrop {
-  background: rgb(3 9 12 / 80%) !important;
+  background: rgb(3 9 12 / 80%);
   backdrop-filter: blur(7px);
 }
 
 .tv-roi-lane-dialog {
   max-height: min(90vh, 42rem);
   overflow: auto;
-  border-color: #3d555d !important;
+  border-color: #3d555d;
   border-radius: 1rem !important;
   background:
     radial-gradient(ellipse at 0% 0%, rgb(98 182 165 / 7%), transparent 44%),
-    linear-gradient(145deg, #142128, #0d171c) !important;
+    linear-gradient(145deg, #142128, #0d171c);
   box-shadow: 0 28px 80px rgb(0 0 0 / 58%), inset 0 1px rgb(255 255 255 / 4%);
 }
 
@@ -3986,18 +3987,18 @@ dialog.tv-review-dialog:is(.tv-confirm-dialog, .tv-roi-lane-dialog)[open] {
 
 .tv-roi-vehicle-option {
   min-width: 0;
-  border-color: #344a52 !important;
+  border-color: #344a52;
   border-radius: 0.65rem !important;
-  background: #101b20 !important;
+  background: #101b20;
   padding: 0.65rem 0.7rem !important;
-  color: #c4cfce !important;
+  color: #c4cfce;
   font-size: 0.8rem !important;
   transition: border-color 140ms ease, background 140ms ease;
 }
 
 .tv-roi-vehicle-option:has(input:checked) {
-  border-color: rgb(98 182 165 / 50%) !important;
-  background: rgb(98 182 165 / 8%) !important;
+  border-color: rgb(98 182 165 / 50%);
+  background: rgb(98 182 165 / 8%);
 }
 
 .tv-roi-lane-dialog__actions {
@@ -4009,14 +4010,14 @@ dialog.tv-review-dialog:is(.tv-confirm-dialog, .tv-roi-lane-dialog)[open] {
 .tv-roi-dialog-save {
   border: 1px solid #71c1b1;
   border-radius: 0.65rem !important;
-  background: linear-gradient(115deg, #72c6b5, #55aa99) !important;
+  background: linear-gradient(115deg, #72c6b5, #55aa99);
   padding: 0.65rem 0.9rem !important;
-  color: #071512 !important;
+  color: #071512;
   cursor: pointer;
 }
 
 .tv-roi-dialog-save:hover:not(:disabled) {
-  background: linear-gradient(115deg, #83d2c2, #65b9a8) !important;
+  background: linear-gradient(115deg, #83d2c2, #65b9a8);
 }
 
 .tv-roi-dialog-save:disabled {
